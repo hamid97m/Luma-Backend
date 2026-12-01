@@ -4,7 +4,7 @@ vi.mock('../src/auth.js', () => ({ verifyInitData: vi.fn() }))
 vi.mock('../src/bot.js', () => ({ fetchTelegramProfilePhoto: vi.fn(), notifyReferralQualified: vi.fn(), notifyReferralReward: vi.fn() }))
 vi.mock('../src/referrals/rewards.js', () => ({ maybeQualifyReferral: vi.fn() }))
 // Background AI photo check (another area) — not under test here.
-vi.mock('../src/moderation/photoAiCheck.js', () => ({ scheduleMainPhotoCheck: vi.fn() }))
+vi.mock('../src/moderation/photoAiCheck.js', () => ({ schedulePhotoCheck: vi.fn() }))
 
 import { randomUUID } from 'node:crypto'
 import { buildApp } from '../src/server.js'

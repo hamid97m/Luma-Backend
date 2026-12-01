@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-vi.mock('../src/bot.js', () => ({ notifyPaused: vi.fn(), notifyFakePhotoWarning: vi.fn() }))
+vi.mock('../src/bot.js', () => ({ notifyPaused: vi.fn(), notifyFakePhotoWarning: vi.fn(), notifyPhotoRemoved: vi.fn() }))
 
-import { notifyPaused } from '../src/bot.js'
-import { parsePhotoVerdict, askDeepSeekPhoto, checkMainPhoto, scheduleMainPhotoCheck } from '../src/moderation/photoAiCheck.js'
+import { notifyPaused, notifyPhotoRemoved } from '../src/bot.js'
+import { parsePhotoVerdict, askDeepSeekPhoto, checkMainPhoto, checkExtraPhotos, checkAllPhotos, schedulePhotoCheck } from '../src/moderation/photoAiCheck.js'
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -94,13 +94,13 @@ describe('askDeepSeekPhoto', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('caps one user at 10 calls a day without blocking others', async () => {
+  it('caps one user at 20 calls a day without blocking others', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2030-02-01T10:00:00Z'))
     fetchMock.mockImplementation(async () => deepSeekReply('{"approved":true}'))
     const churner = nextUser()
 
-    for (let i = 0; i < 10; i++) await askDeepSeekPhoto(churner, MAIN.url)
+    for (let i = 0; i < 20; i++) await askDeepSeekPhoto(churner, MAIN.url)
     await expect(askDeepSeekPhoto(churner, MAIN.url)).rejects.toThrow('photo_check_daily_limit')
     await expect(askDeepSeekPhoto(nextUser(), MAIN.url)).resolves.toMatchObject({ approved: true, reason: null })
   })
@@ -320,7 +320,116 @@ describe('checkMainPhoto', () => {
   })
 })
 
-describe('scheduleMainPhotoCheck', () => {
+describe('checkExtraPhotos / checkAllPhotos', () => {
+  const fetchMock = vi.fn()
+  beforeEach(async () => {
+    await resetDb()
+    vi.clearAllMocks()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DEEPSEEK_API_KEY', 'sk-test')
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    fetchMock.mockReset()
+  })
+
+  /** Reply per photo URL; any other photo is approved. */
+  function replyBy(verdicts: Record<string, string>) {
+    fetchMock.mockImplementation(async (_url: string, init: { body: string }) => {
+      const imageUrl: string = JSON.parse(init.body).messages.at(-1).content[0].image_url.url
+      return deepSeekReply(verdicts[imageUrl] ?? '{"approved":true,"reason":null}')
+    })
+  }
+  const positions = async (userId: string) =>
+    (await sql`select id, position from user_photos where user_id = ${userId} order by position`).map((r) => [r.id, r.position])
+
+  it('reviews every photo and removes only the extra one that breaks a rule, then DMs once', async () => {
+    const { u, main } = await setup()
+    const bad = await createPhoto(u.id, 1)
+    const ok = await createPhoto(u.id, 2)
+    await seedPhotoFile(u.id, bad.id, Buffer.from('bad'))
+    replyBy({ [bad.url]: '{"approved":false,"reason":"contact_or_ad"}' })
+
+    expect(await checkAllPhotos(u.id)).toEqual({ main: { approved: true, reason: null }, removed: 1 })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(await positions(u.id)).toEqual([[main.id, 0], [ok.id, 1]])
+    expect(photoFileExists(u.id, bad.id)).toBe(false)
+    expect(await checks()).toHaveLength(3)
+    expect(notifyPhotoRemoved).toHaveBeenCalledTimes(1)
+    expect(notifyPhotoRemoved).toHaveBeenCalledWith(100, 'fa')
+    expect(notifyPaused).not.toHaveBeenCalled()
+    expect(await pausedAt(u.id)).toBeNull()
+  })
+
+  it('keeps an extra photo rejected only for no_face, but the cached rejection still pauses once it is main', async () => {
+    const { u, main } = await setup()
+    const back = await createPhoto(u.id, 1)
+    replyBy({ [back.url]: '{"approved":false,"reason":"no_face"}' })
+
+    expect(await checkExtraPhotos(u.id)).toBe(0)
+    expect(await positions(u.id)).toEqual([[main.id, 0], [back.id, 1]])
+    expect(notifyPhotoRemoved).not.toHaveBeenCalled()
+
+    // They make it their main photo.
+    await sql`update user_photos set position = 9 where id = ${main.id}`
+    await sql`update user_photos set position = 0 where id = ${back.id}`
+    fetchMock.mockClear()
+    expect(await checkMainPhoto(u.id)).toEqual({ approved: false, reason: 'no_face' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await pausedAt(u.id)).not.toBeNull()
+  })
+
+  it('does not call DeepSeek again for already-reviewed extras', async () => {
+    const { u } = await setup()
+    const extra = await createPhoto(u.id, 1)
+    await insertRow('photo_ai_checks', { photo_id: extra.id, user_id: u.id, approved: true })
+    expect(await checkExtraPhotos(u.id)).toBe(0)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('removes an extra photo on a cached rejection', async () => {
+    const { u } = await setup()
+    const extra = await createPhoto(u.id, 1)
+    await insertRow('photo_ai_checks', { photo_id: extra.id, user_id: u.id, approved: false, reason: 'nudity' })
+    expect(await checkExtraPhotos(u.id)).toBe(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(notifyPhotoRemoved).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips the extras when the main photo is rejected (the pause deletes everything)', async () => {
+    const { u, main } = await setup()
+    await createPhoto(u.id, 1)
+    replyBy({ [main.url]: '{"approved":false,"reason":"celebrity_or_stock"}' })
+
+    expect(await checkAllPhotos(u.id)).toEqual({ main: { approved: false, reason: 'celebrity_or_stock' }, removed: 0 })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(notifyPaused).toHaveBeenCalled()
+    expect(notifyPhotoRemoved).not.toHaveBeenCalled()
+  })
+
+  it('skips accounts that are not checkable', async () => {
+    const { u } = await setup({ is_seed: true })
+    await createPhoto(u.id, 1)
+    expect(await checkExtraPhotos(u.id)).toBe(0)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('still notifies for removals made before a failed review, then rethrows', async () => {
+    const { u } = await setup()
+    const bad = await createPhoto(u.id, 1)
+    await createPhoto(u.id, 2)
+    fetchMock
+      .mockResolvedValueOnce(deepSeekReply('{"approved":false,"reason":"not_real_person"}'))
+      .mockRejectedValueOnce(new Error('network down'))
+
+    await expect(checkExtraPhotos(u.id)).rejects.toThrow('network down')
+    expect((await positions(u.id)).map(([id]) => id)).not.toContain(bad.id)
+    expect(notifyPhotoRemoved).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('schedulePhotoCheck', () => {
   const log = { warn: vi.fn(), info: vi.fn() } as any
   beforeEach(async () => { await resetDb(); vi.clearAllMocks() })
   afterEach(() => vi.unstubAllEnvs())
@@ -328,17 +437,17 @@ describe('scheduleMainPhotoCheck', () => {
   it('is a no-op without DEEPSEEK_API_KEY or when switched off', async () => {
     // A malformed id would make any DB read fail and log.warn — so silence proves no work ran.
     vi.stubEnv('DEEPSEEK_API_KEY', '')
-    scheduleMainPhotoCheck('user-1', log)
+    schedulePhotoCheck('user-1', log)
     vi.stubEnv('DEEPSEEK_API_KEY', 'sk-test')
     vi.stubEnv('PHOTO_AI_CHECK', 'off')
-    scheduleMainPhotoCheck('user-2', log)
+    schedulePhotoCheck('user-2', log)
     await new Promise((r) => setTimeout(r, 50))
     expect(log.warn).not.toHaveBeenCalled()
   })
 
   it('logs instead of throwing when the check fails', async () => {
     vi.stubEnv('DEEPSEEK_API_KEY', 'sk-test')
-    scheduleMainPhotoCheck('user-1', log) // malformed id → Postgres throws → logged
+    schedulePhotoCheck('user-1', log) // malformed id → Postgres throws → logged
     await vi.waitFor(() => expect(log.warn).toHaveBeenCalled())
   })
 })

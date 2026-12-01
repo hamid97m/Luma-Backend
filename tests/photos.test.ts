@@ -2,12 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('../src/auth.js', () => ({ verifyInitData: vi.fn() }))
 vi.mock('../src/referrals/rewards.js', () => ({ maybeQualifyReferral: vi.fn() }))
-vi.mock('../src/moderation/photoAiCheck.js', () => ({ scheduleMainPhotoCheck: vi.fn() }))
+vi.mock('../src/moderation/photoAiCheck.js', () => ({ schedulePhotoCheck: vi.fn() }))
 
 import { randomUUID } from 'node:crypto'
 import { buildApp } from '../src/server.js'
 import { verifyToken } from '../src/storage.js'
-import { scheduleMainPhotoCheck } from '../src/moderation/photoAiCheck.js'
+import { schedulePhotoCheck } from '../src/moderation/photoAiCheck.js'
 import { AUTH, authAs } from './helpers/auth.js'
 import { resetDb, createUser, createPhoto, sql } from './helpers/db.js'
 import { PHOTO_URL_BASE, photoFileExists, seedPhotoFile } from './helpers/profile.js'
@@ -105,14 +105,14 @@ describe('POST /profile/me/photos/confirm', () => {
     expect(res.json()).toEqual({ photo: { id: newId, url, position: 1 } })
     const [row] = await sql`select user_id, url, position from user_photos where id = ${newId}`
     expect(row).toEqual({ user_id: me.id, url, position: 1 })
-    // Not the main photo → no AI check.
-    expect(scheduleMainPhotoCheck).not.toHaveBeenCalled()
+    // Every photo is AI-checked, not just the main one.
+    expect(schedulePhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
   })
 
   it('schedules the main-photo check for a first photo', async () => {
     const res = await confirm(randomUUID())
     expect(res.json().photo.position).toBe(0)
-    expect(scheduleMainPhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
+    expect(schedulePhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
   })
 
   it('returns 500 photo_confirm_failed for a malformed photoId (insert cast error is caught)', async () => {
@@ -171,7 +171,7 @@ describe('DELETE /profile/me/photos/:photoId', () => {
     expect(await positions(me.id)).toEqual([
       { id: p0.id, position: 0 }, { id: p2.id, position: 1 }, { id: p3.id, position: 2 },
     ])
-    expect(scheduleMainPhotoCheck).not.toHaveBeenCalled()
+    expect(schedulePhotoCheck).not.toHaveBeenCalled()
   })
 
   it('re-checks the main photo when the main photo is deleted', async () => {
@@ -180,7 +180,7 @@ describe('DELETE /profile/me/photos/:photoId', () => {
     expect((await del(p0.id)).statusCode).toBe(200)
 
     expect(await positions(me.id)).toEqual([{ id: p1.id, position: 0 }])
-    expect(scheduleMainPhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
+    expect(schedulePhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
   })
 })
 
@@ -198,7 +198,7 @@ describe('PATCH /profile/me/photos/reorder', () => {
     expect(await positions(me.id)).toEqual([
       { id: b.id, position: 0 }, { id: a.id, position: 1 }, { id: c.id, position: 2 },
     ])
-    expect(scheduleMainPhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
+    expect(schedulePhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
   })
 
   it('does not move another user\'s photos', async () => {
@@ -224,7 +224,7 @@ describe('PATCH /profile/me/photos/reorder', () => {
       { id: a.id, position: 0 }, { id: b.id, position: 1 }, { id: c.id, position: 2 },
     ])
     // The main-photo check still runs on the failure path.
-    expect(scheduleMainPhotoCheck).toHaveBeenCalled()
+    expect(schedulePhotoCheck).toHaveBeenCalled()
   })
 
   it('returns 401 when not authenticated', async () => {

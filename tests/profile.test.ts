@@ -3,11 +3,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('../src/auth.js', () => ({ verifyInitData: vi.fn() }))
 vi.mock('../src/referrals/rewards.js', () => ({ maybeQualifyReferral: vi.fn() }))
 vi.mock('../src/geo/resolveCity.js', () => ({ scheduleUserGeo: vi.fn() }))
-vi.mock('../src/moderation/photoAiCheck.js', () => ({ scheduleMainPhotoCheck: vi.fn() }))
+vi.mock('../src/moderation/photoAiCheck.js', () => ({ schedulePhotoCheck: vi.fn() }))
 
 import { buildApp } from '../src/server.js'
 import { scheduleUserGeo } from '../src/geo/resolveCity.js'
-import { scheduleMainPhotoCheck } from '../src/moderation/photoAiCheck.js'
+import { schedulePhotoCheck } from '../src/moderation/photoAiCheck.js'
 import { maybeQualifyReferral } from '../src/referrals/rewards.js'
 import { AUTH, authAs } from './helpers/auth.js'
 import { resetDb, createUser, createPhoto, sql } from './helpers/db.js'
@@ -184,7 +184,7 @@ describe('PUT /profile/me', () => {
   it('schedules the main-photo AI check when gender is saved', async () => {
     const res = await put({ gender: 'man' })
     expect(res.statusCode).toBe(200)
-    expect(scheduleMainPhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
+    expect(schedulePhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
   })
 
   it('returns 403 gender_locked when changing gender after signup', async () => {

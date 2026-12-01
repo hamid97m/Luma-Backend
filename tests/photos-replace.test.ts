@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('../src/auth.js', () => ({ verifyInitData: vi.fn() }))
-vi.mock('../src/moderation/photoAiCheck.js', () => ({ scheduleMainPhotoCheck: vi.fn() }))
+vi.mock('../src/moderation/photoAiCheck.js', () => ({ schedulePhotoCheck: vi.fn() }))
 
 import { randomUUID } from 'node:crypto'
 import { buildApp } from '../src/server.js'
-import { scheduleMainPhotoCheck } from '../src/moderation/photoAiCheck.js'
+import { schedulePhotoCheck } from '../src/moderation/photoAiCheck.js'
 import { AUTH, authAs } from './helpers/auth.js'
 import { resetDb, createUser, createPhoto, sql } from './helpers/db.js'
 import { PHOTO_URL_BASE, createReport, photoFileExists, seedPhotoFile, withFailingWrites } from './helpers/profile.js'
@@ -95,13 +95,14 @@ describe('POST /profile/me/photos/:photoId/replace', () => {
     expect(await sql`select id, position from user_photos where user_id = ${me.id} order by position`).toEqual([
       { id: p0.id, position: 0 }, { id: p1.id, position: 1 }, { id: newId, position: 2 },
     ])
-    expect(scheduleMainPhotoCheck).not.toHaveBeenCalled()
+    // Every photo is AI-checked, not just the main one.
+    expect(schedulePhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
   })
 
   it('re-checks the main photo when the main photo is swapped', async () => {
     const [main] = await addPhotos(me.id, 1)
     expect((await replace(main.id, randomUUID())).statusCode).toBe(200)
-    expect(scheduleMainPhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
+    expect(schedulePhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
   })
 
   it('lifts a photo-review pause and resolves pending reports', async () => {

@@ -5,7 +5,7 @@ import { icebreakerIndex } from '../icebreakers/catalog.js'
 import { maybeQualifyReferral } from '../referrals/rewards.js'
 import { isLocale } from '../i18n/index.js'
 import { scheduleUserGeo } from '../geo/resolveCity.js'
-import { scheduleMainPhotoCheck } from '../moderation/photoAiCheck.js'
+import { schedulePhotoCheck } from '../moderation/photoAiCheck.js'
 import { checkProfileTexts, isTextField, TEXT_FIELDS, type TextField } from '../moderation/profileTextCheck.js'
 import { markActiveIfSignupComplete } from '../users/accountStatus.js'
 import { recordDeletionReason } from '../users/deletionReasons.js'
@@ -182,7 +182,7 @@ export async function profileRoutes(app: FastifyInstance) {
     if ('location' in updates) scheduleUserGeo(req.userId, user.location, req.log)
     // Onboarding uploads the first photo before the profile (age) is saved,
     // and the check skips accounts whose sign-up is unfinished.
-    if ('age' in updates || 'gender' in updates) scheduleMainPhotoCheck(req.userId, req.log)
+    if ('age' in updates || 'gender' in updates) schedulePhotoCheck(req.userId, req.log)
 
     const photos = await listPhotos(req.userId)
 

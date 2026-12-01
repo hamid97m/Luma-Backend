@@ -4,7 +4,8 @@ import * as storage from '../storage.js'
 import { randomUUID } from 'crypto'
 import { fetchTelegramProfilePhoto } from '../bot.js'
 import { maybeQualifyReferral } from '../referrals/rewards.js'
-import { scheduleMainPhotoCheck } from '../moderation/photoAiCheck.js'
+import { schedulePhotoCheck } from '../moderation/photoAiCheck.js'
+import { compactPhotoPositions } from '../photos/removeExtraPhoto.js'
 
 const MAX_PHOTOS = 6
 
@@ -114,20 +115,9 @@ export async function photosRoutes(app: FastifyInstance) {
     await deletePhotoRow(photoId)
     await removePhotoFile(req.userId, photoId, req.log)
 
-    // Shift the photos after the freed slot down by one, lowest first so each
-    // move lands on the slot just vacated (UNIQUE(user_id, position)). Errors
-    // were ignored before and still are.
-    const remaining = await sql<PhotoSlot[]>`
-      select id, position from user_photos
-      where user_id = ${req.userId} and position > ${photo.position}
-      order by position asc`.catch(() => [] as PhotoSlot[])
+    await compactPhotoPositions(req.userId, photo.position)
 
-    for (const p of remaining) {
-      await sql`update user_photos set position = ${p.position - 1} where id = ${p.id}`
-        .catch((err) => console.error('[photos] compact failed:', (err as Error)?.message ?? err))
-    }
-
-    if (photo.position === 0) scheduleMainPhotoCheck(req.userId, req.log)
+    if (photo.position === 0) schedulePhotoCheck(req.userId, req.log)
 
     return { ok: true }
   })
@@ -157,7 +147,7 @@ export async function photosRoutes(app: FastifyInstance) {
     } catch {
       return reply.status(500).send({ error: 'reorder_failed' })
     } finally {
-      scheduleMainPhotoCheck(req.userId, req.log)
+      schedulePhotoCheck(req.userId, req.log)
     }
   })
 
@@ -208,7 +198,7 @@ export async function photosRoutes(app: FastifyInstance) {
     await liftPhotoReviewPause(req.userId)
 
     await maybeQualifyReferral(req.userId)
-    if (nextPosition === 0) scheduleMainPhotoCheck(req.userId, req.log)
+    schedulePhotoCheck(req.userId, req.log)
 
     return { photo: { id: photoId, url: publicUrl, position: nextPosition } }
   })
@@ -256,7 +246,7 @@ export async function photosRoutes(app: FastifyInstance) {
     // A fresh photo lifts a photo-review pause (same as /confirm).
     await liftPhotoReviewPause(req.userId)
 
-    if (oldPhoto.position === 0) scheduleMainPhotoCheck(req.userId, req.log)
+    schedulePhotoCheck(req.userId, req.log)
 
     return { photo: { id: newPhotoId, url: publicUrl, position: oldPhoto.position } }
   })
@@ -324,7 +314,7 @@ export async function photosRoutes(app: FastifyInstance) {
     await liftPhotoReviewPause(req.userId)
 
     await maybeQualifyReferral(req.userId)
-    if (nextPosition === 0) scheduleMainPhotoCheck(req.userId, req.log)
+    schedulePhotoCheck(req.userId, req.log)
 
     return { photo: { id: photoId, url: publicUrl, position: nextPosition } }
   })

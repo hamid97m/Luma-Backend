@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 vi.mock('../src/auth.js', () => ({ verifyInitData: vi.fn() }))
 vi.mock('../src/referrals/rewards.js', () => ({ maybeQualifyReferral: vi.fn() }))
 vi.mock('../src/geo/resolveCity.js', () => ({ scheduleUserGeo: vi.fn() }))
-vi.mock('../src/moderation/photoAiCheck.js', () => ({ scheduleMainPhotoCheck: vi.fn() }))
+vi.mock('../src/moderation/photoAiCheck.js', () => ({ schedulePhotoCheck: vi.fn() }))
 
 import { buildApp } from '../src/server.js'
 import { resetTextCheckUsage, USER_DAILY_AI_LIMIT } from '../src/moderation/profileTextCheck.js'

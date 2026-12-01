@@ -1,6 +1,6 @@
 import {
   notifyMatch, notifyNewLike, notifyNewMessage, notifyGiftIntro, notifyReferralQualified, notifyReferralReward,
-  notifyPremiumPurchased, notifyPaused, notifyFakePhotoWarning, notifyTicketReply, sendBroadcastMessage,
+  notifyPremiumPurchased, notifyPaused, notifyFakePhotoWarning, notifyPhotoRemoved, notifyTicketReply, sendBroadcastMessage,
   notifyMessageRequest, notifyRequestAccepted, notifyLikesUnlocked,
   referralRewardText, fakePhotoWarningText, ticketReplyText,
 } from '../bot.js'
@@ -313,6 +313,19 @@ export async function notifyUserPhotoWarning(u: NotifyUser, gender: string | nul
       body: stripHtml(fakePhotoWarningText(localeOf(u), gender)), ...safeLinkFields({ screen: 'profile' }),
     }),
     () => notifyFakePhotoWarning(tg(u), localeOf(u), gender),
+  )
+}
+
+/** A non-main photo was removed by the AI photo check; opens the profile. Rethrows bot errors. */
+export async function notifyUserPhotoRemoved(u: NotifyUser): Promise<'push' | 'bot' | 'none'> {
+  const t = tFor(localeOf(u))
+  return deliverToUser(
+    u,
+    () => ({
+      type: 'photo_removed', title: t.push.title.photoRemoved,
+      body: stripHtml(t.notify.photoRemoved), ...safeLinkFields({ screen: 'profile' }),
+    }),
+    () => notifyPhotoRemoved(tg(u), localeOf(u)),
   )
 }
 

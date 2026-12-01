@@ -3,6 +3,9 @@ import { sql } from '../db.js'
 import * as storage from '../storage.js'
 import { grantAfterPhotoCheck } from '../likes/unlock.js'
 import { pauseForPhotoReview } from './autoPause.js'
+import { removeExtraPhoto } from '../photos/removeExtraPhoto.js'
+import { notifyUserPhotoRemoved } from '../notify/userNotify.js'
+import type { Locale } from '../i18n/locale.js'
 
 export type PhotoVerdict = { approved: boolean; reason: string | null }
 export const APPARENT_GENDERS = ['man', 'woman', 'unclear'] as const
@@ -25,9 +28,14 @@ const DEFAULT_DAILY_LIMIT = 1000
 
 export const REJECT_REASONS = ['no_face', 'not_real_person', 'celebrity_or_stock', 'nudity', 'contact_or_ad'] as const
 
-// Per user per UTC day, so one account churning its main photo can't spend
-// everyone's daily budget.
-const USER_DAILY_LIMIT = 10
+// Extra (non-main) photos may be side/back/far shots, so "no_face" alone does
+// not remove them. The rejection stays cached, so if such a photo is later
+// made the main photo the main-photo rules still apply to it.
+const EXTRA_PHOTO_REMOVE_REASONS: readonly string[] = REJECT_REASONS.filter((r) => r !== 'no_face')
+
+// Per user per UTC day, so one account churning its photos can't spend
+// everyone's daily budget. A full profile is 6 photos.
+const USER_DAILY_LIMIT = 20
 
 let usage = { day: '', calls: 0, perUser: new Map<string, number>() }
 
@@ -45,7 +53,7 @@ function takeDailySlot(userId: string): boolean {
 // Photo ids with a DeepSeek call in flight; repeat triggers wait on it.
 const inFlight = new Map<string, Promise<PhotoVerdict>>()
 
-const SYSTEM_PROMPT = `You review the main profile photo of a user on a dating app. Other users see this photo first, so it must show the real user.
+const SYSTEM_PROMPT = `You review a profile photo of a user on a dating app. Other users see these photos, so they must show the real user.
 Reply with a JSON object only, exactly: {"approved": boolean, "reason": string | null, "apparent_gender": "man" | "woman" | "unclear"}
 Reject (approved false) only when the photo clearly breaks one of these rules, with reason set to the rule's code:
 - "no_face": no clearly visible human face — back of the head, too far away, face hidden by a mask, emoji or sticker, or too dark or blurry to see the face.
@@ -234,17 +242,84 @@ export async function checkMainPhoto(userId: string): Promise<PhotoVerdict | nul
   return verdict
 }
 
+type CheckablePhoto = { id: string; url: string }
+
+/**
+ * AI-reviews every non-main photo not reviewed yet (cached per photo) and
+ * removes the ones that clearly break a rule other than "no_face", then tells
+ * the user once. Returns how many photos were removed. A failed review stops
+ * the pass (photos removed so far still count and are notified) and rethrows.
+ */
+export async function checkExtraPhotos(userId: string): Promise<number> {
+  if (!(await isCheckableUser(userId))) return 0
+
+  let photos: CheckablePhoto[]
+  let cached: Map<string, PhotoVerdict>
+  try {
+    photos = await sql<CheckablePhoto[]>`
+      select id, url from user_photos where user_id = ${userId} and position > 0 order by position asc`
+    const rows = photos.length
+      ? await sql<{ photo_id: string; approved: boolean; reason: string | null }[]>`
+          select photo_id, approved, reason from photo_ai_checks where photo_id in ${sql(photos.map((p) => p.id))}`
+      : []
+    cached = new Map(rows.map((r) => [r.photo_id, { approved: r.approved, reason: r.reason }]))
+  } catch (error) {
+    throw new Error(`photo_check_lookup_failed: ${(error as Error).message}`)
+  }
+
+  let removed = 0
+  let failure: unknown = null
+  for (const photo of photos) {
+    let verdict = cached.get(photo.id)
+    if (!verdict) {
+      try {
+        verdict = await reviewOnce(userId, photo)
+      } catch (err) {
+        failure = err
+        break
+      }
+    }
+    if (verdict.approved || !verdict.reason || !EXTRA_PHOTO_REMOVE_REASONS.includes(verdict.reason)) continue
+    // The review takes seconds: the account may have been paused/deleted meanwhile.
+    if (!(await isCheckableUser(userId))) break
+    if (await removeExtraPhoto(userId, photo.id)) removed++
+  }
+
+  if (removed > 0) await notifyPhotoRemoved(userId)
+  if (failure) throw failure
+  return removed
+}
+
+async function notifyPhotoRemoved(userId: string): Promise<void> {
+  try {
+    const [u] = await sql<{ id: string; telegram_id: number | null; allows_write_to_pm: boolean | null; locale: Locale | null }[]>`
+      select id, telegram_id, allows_write_to_pm, locale from users where id = ${userId}`
+    if (u) await notifyUserPhotoRemoved(u)
+  } catch (err) {
+    console.error('[moderation] notifyPhotoRemoved failed:', (err as Error)?.message ?? err)
+  }
+}
+
+/**
+ * Checks the main photo first (a rejection pauses the account and deletes every
+ * photo, so the extras are then skipped), then every other photo.
+ */
+export async function checkAllPhotos(userId: string): Promise<{ main: PhotoVerdict | null; removed: number }> {
+  const main = await checkMainPhoto(userId)
+  if (main && !main.approved) return { main, removed: 0 }
+  return { main, removed: await checkExtraPhotos(userId) }
+}
+
 /**
  * Fire-and-forget: a photo or profile save must never wait on, or fail
  * because of, DeepSeek. No-op without DEEPSEEK_API_KEY or with PHOTO_AI_CHECK=off.
  */
-export function scheduleMainPhotoCheck(userId: string, log: FastifyBaseLogger): void {
+export function schedulePhotoCheck(userId: string, log: FastifyBaseLogger): void {
   if (!process.env.DEEPSEEK_API_KEY || process.env.PHOTO_AI_CHECK === 'off') return
-  checkMainPhoto(userId)
-    .then((verdict) => {
-      if (verdict && !verdict.approved) log.info({ userId, reason: verdict.reason }, 'main photo rejected by AI check')
-      // An invited friend only counts once her photo is checked.
-      return grantAfterPhotoCheck(userId)
+  checkAllPhotos(userId)
+    .then(({ main, removed }) => {
+      if (main && !main.approved) log.info({ userId, reason: main.reason }, 'main photo rejected by AI check')
+      if (removed) log.info({ userId, removed }, 'extra photos removed by AI check')
     })
-    .catch((err) => log.warn({ err, userId }, 'main photo AI check failed'))
+    .catch((err) => log.warn({ err, userId }, 'photo AI check failed'))
 }

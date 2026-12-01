@@ -428,6 +428,14 @@ export async function notifyFakePhotoWarning(
   await bot.api.sendMessage(toTelegramId, text, { reply_markup: keyboard })
 }
 
+/** A non-main photo failed the AI photo check and was removed; opens the profile. */
+export async function notifyPhotoRemoved(toTelegramId: number, locale: Locale | null): Promise<void> {
+  const t = tFor(locale)
+  const bot = getBot()
+  const keyboard = new InlineKeyboard().webApp(t.bot.openAppButton, `${process.env.WEB_URL!}?screen=profile`)
+  await bot.api.sendMessage(toTelegramId, t.notify.photoRemoved, { reply_markup: keyboard })
+}
+
 /** Build the optional inline keyboard for an admin message. Returns undefined
  * when no button is configured — the message then goes out with no keyboard.
  * Exported for unit testing of the url/screen/none branches. */

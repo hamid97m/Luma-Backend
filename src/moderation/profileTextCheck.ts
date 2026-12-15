@@ -2,7 +2,8 @@ import { sql } from '../db.js'
 
 /**
  * Save-time review of user-written profile text (name, bio, icebreaker answer).
- * A free regex pre-check catches obvious contact info; everything else goes to
+ * A free regex pre-check catches obvious contact info and names with extra info
+ * ("طاهره جداشدم"); everything else goes to
  * DeepSeek. A rejection blocks the save (the route returns 422 with the reason).
  * DeepSeek trouble never blocks a save: it fails open.
  */
@@ -52,7 +53,7 @@ export function resetTextCheckUsage(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Regex pre-check (contact info only — high precision; the model handles the rest)
+// Regex pre-checks (high precision only; the model handles the rest)
 // ---------------------------------------------------------------------------
 
 /** Persian/Arabic-Indic digits → ASCII, full-width @ → @, zero-width chars removed. */
@@ -104,6 +105,16 @@ export function regexFindsContactInfo(text: string): boolean {
   return hasPhoneNumber(t) || CONTACT_PATTERNS.some((re) => re.test(t))
 }
 
+// Words that are never part of a name: marital status, age, "I am", "looking for".
+// Whole words only, so surnames that merely contain one ("مجردی") stay allowed.
+const NAME_EXTRA_WORDS =
+  /(?<![\p{L}\p{M}])(?:جدا\s?شد(?:م|ه|ه\s?ام)|مطلقه(?:\s?ام)?|طلاق|بیوه(?:\s?ام)?|مجرد(?:م)?|مت[اأ]هل(?:م)?|هستم|ساله|سالمه|دنبال|joda\s?shod(?:am|e|eh)|motall?agh?eh?|mojarr?ad|mote?ahh?el|divorced|single|married)(?![\p{L}\p{M}])/iu
+
+/** True when a name carries extra info such as "طاهره جداشدم" or "علی مجرد". */
+export function nameHasExtraInfo(name: string): boolean {
+  return NAME_EXTRA_WORDS.test(normalize(name).replace(/ي/g, 'ی').replace(/ك/g, 'ک'))
+}
+
 // ---------------------------------------------------------------------------
 // DeepSeek
 // ---------------------------------------------------------------------------
@@ -113,12 +124,12 @@ You get a JSON object {"field": "name" | "bio" | "icebreaker_answer", "text": st
 Reply with a JSON object only, exactly: {"approved": boolean, "reason": string | null}, and for field "name" also "name_gender": "man" | "woman" | "unisex" | "unknown".
 Reject (approved false) only when the text clearly breaks one of these rules, with reason set to the rule's code:
 - "contact_info": any way to contact the user outside the app — phone number (also written with spaces, words or mixed digits), Telegram/Instagram/WhatsApp/Snapchat username or ID (also obfuscated, e.g. "insta: ali_r", "آیدی تل", "پیج اینستام", "add me on ..."), @username, t.me or any link/URL, email address.
-- "fake_name": ONLY for field "name". Not a plausible personal first name or nickname: a celebrity or fictional character name, a brand, "admin"/"support"/"test"/"bot", random letters or keyboard mash, a sentence, greeting or phrase ("سلام", "hi", "دنبال دوست"), or only emoji/symbols.
+- "fake_name": ONLY for field "name". Not a plausible personal first name or nickname: a celebrity or fictional character name, a brand, "admin"/"support"/"test"/"bot", random letters or keyboard mash, a sentence, greeting or phrase ("سلام", "hi", "دنبال دوست"), or only emoji/symbols. ALSO reject a real name that has extra information or words added to it: the name field must hold ONLY the name. Examples to reject: marital status ("طاهره جداشدم", "مریم مطلقه", "علی مجرد"), age ("سارا سی ساله"), city ("رضا از تهران", "نگار شیرازی هستم"), job ("علی راننده"), feelings or situation ("مینا تنها", "Sara lonely"), what they want ("حسین دنبال ازدواج").
 - "offensive": anything written to insult, hurt or upset other people: insults, swearing or profanity (including Persian slang and Finglish swear words); hate or mocking of any group, ethnicity, nationality, religion, gender or sexuality; threats, harassment or bullying; body-shaming; degrading or hateful statements about men or women in general; gore or glorified violence; promoting drugs; provocative political or religious statements aimed at offending others.
 - "sexual": explicit sexual content, sexual solicitation or offering sexual services.
 - "ad_or_spam": advertising, selling, money or crypto offers, channel/group/page promotion, paid services.
-Allowed: ordinary Persian, Finglish or English first names and nicknames (e.g. "علی", "Sara", "ممد", "Ali Reza", "نازی", "Mamad"), a first name plus surname, names from any culture, a name with an emoji. Normal bios about hobbies, job, city, age, height, what they are looking for, jokes, poems and mild flirting are fine. Mentioning Instagram or Telegram without giving an ID is fine. Mild personal opinions, preferences ("no smokers please"), light jokes and normal mentions of religion or politics are fine.
-If you are unsure, approve. When approved, reason is null.
+Allowed: ordinary Persian, Finglish or English first names and nicknames (e.g. "علی", "Sara", "ممد", "Ali Reza", "نازی", "Mamad"), a compound first name ("امیر حسین"), a first name plus surname (surnames often look like a city or job: "علی تهرانی", "رضا شیرازی", "مریم زرگر" are fine), a title that is part of how people are called ("سید علی", "Agha Amir"), names from any culture, a name with an emoji. Normal bios about hobbies, job, city, age, height, what they are looking for, jokes, poems and mild flirting are fine. Mentioning Instagram or Telegram without giving an ID is fine. Mild personal opinions, preferences ("no smokers please"), light jokes and normal mentions of religion or politics are fine.
+If you are unsure whether a word is a name or surname, approve; but a word that is clearly not part of a name (a verb, a status, a description) makes the name "fake_name" even when the rest is a real name. When approved, reason is null.
 "name_gender" (field "name" only) is the gender the name is normally used for — most Persian names are clearly male (e.g. "علی", "رضا", "Mamad") or female (e.g. "سارا", "مریم", "Nazanin"); use "unisex" for names used by both and "unknown" when you can't tell. It is only a note for human moderators and must never change "approved" or "reason".`
 
 /**
@@ -240,12 +251,19 @@ export async function checkProfileText(
     return { approved: false, reason: 'contact_info' }
   }
 
+  if (field === 'name' && nameHasExtraInfo(text)) {
+    await logVerdict({ user_id: userId, field, text, approved: false, reason: 'fake_name', source: 'regex' })
+    return { approved: false, reason: 'fake_name' }
+  }
+
   if (!aiEnabled()) return { approved: true, reason: null }
 
-  // Cache: this exact text was already reviewed by the model for this user+field.
+  // Cache: this exact text was reviewed by the model for this user+field in the
+  // last day. It expires so an old approval can't outlive a stricter prompt.
   const [cached] = await sql<{ approved: boolean; reason: TextRejectReason | null }[]>`
     select approved, reason from profile_text_checks
     where user_id = ${userId} and field = ${field} and text = ${text} and source = 'ai'
+      and created_at > now() - interval '1 day'
     order by created_at desc limit 1`.catch(() => [])
   if (cached) return { approved: cached.approved, reason: cached.approved ? null : cached.reason }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
-  regexFindsContactInfo, parseTextVerdict, checkProfileText, checkProfileTexts,
+  regexFindsContactInfo, nameHasExtraInfo, parseTextVerdict, checkProfileText, checkProfileTexts,
   ProfileTextLimitError, resetTextCheckUsage, USER_DAILY_AI_LIMIT, TEXT_SYSTEM_PROMPT,
 } from '../src/moderation/profileTextCheck.js'
 import { resetDb, createUser, insertRow, sql } from './helpers/db.js'
@@ -57,6 +57,19 @@ describe('regexFindsContactInfo', () => {
   ])('allows %s', (text) => expect(regexFindsContactInfo(text)).toBe(false))
 })
 
+describe('nameHasExtraInfo', () => {
+  it.each([
+    'طاهره جداشدم', 'طاهره جدا شدم', 'طاهره جداشدم سی', 'طاهره جدا‌شده', 'مریم مطلقه', 'زهرا بیوه',
+    'علی مجرد', 'رضا متاهل', 'رضا متأهل', 'سارا سی ساله', 'فاطمه هستم', 'حسین دنبال ازدواج',
+    'Sara single', 'Maryam motalaghe', 'Ali mojarad',
+  ])('flags %s', (name) => expect(nameHasExtraInfo(name)).toBe(true))
+
+  it.each([
+    'طاهره', 'امیر حسین', 'علی تهرانی', 'رضا شیرازی', 'مریم زرگر', 'سید علی', 'علی مجردی',
+    'محمد یاسین کریمی', 'منصورآقایاری', 'سارا 🌸', 'Ali Reza', 'Singleton', 'mahdi_mosavi',
+  ])('allows %s', (name) => expect(nameHasExtraInfo(name)).toBe(false))
+})
+
 describe('parseTextVerdict', () => {
   it('approves an approved reply', () => {
     expect(parseTextVerdict('{"approved":true,"reason":null}', 'bio')).toEqual({ approved: true, reason: null })
@@ -100,6 +113,16 @@ describe('checkProfileText', () => {
     expect(await rows()).toMatchObject([{ field: 'bio', approved: false, reason: 'contact_info', source: 'regex' }])
   })
 
+  it('rejects a name with extra info without calling DeepSeek, even over a cached approval; a bio may say it', async () => {
+    const u = await createUser()
+    await insertRow('profile_text_checks', { user_id: u.id, field: 'name', text: 'طاهره جداشدم', approved: true, source: 'ai' })
+    expect(await checkProfileText(u.id, 'name', 'طاهره جداشدم')).toEqual({ approved: false, reason: 'fake_name' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect((await rows()).filter((r) => r.source === 'regex')).toMatchObject([{ field: 'name', approved: false, reason: 'fake_name' }])
+    fetchMock.mockResolvedValueOnce(deepSeekReply('{"approved":true,"reason":null}'))
+    expect(await checkProfileText(u.id, 'bio', 'من جدا شدم')).toEqual({ approved: true, reason: null })
+  })
+
   it('sends the text to DeepSeek and logs the verdict with tokens', async () => {
     const u = await createUser()
     fetchMock.mockResolvedValueOnce(deepSeekReply('{"approved":false,"reason":"fake_name"}'))
@@ -126,6 +149,16 @@ describe('checkProfileText', () => {
     // Another field or user is not covered by that cache.
     await checkProfileText(u.id, 'icebreaker_answer', 'عاشق سفرم')
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('checks the text again once the cached verdict is over a day old', async () => {
+    const u = await createUser()
+    await insertRow('profile_text_checks', {
+      user_id: u.id, field: 'name', text: 'طاهره جداشدم', approved: true, source: 'ai',
+      created_at: new Date(Date.now() - 25 * 3_600_000).toISOString(),
+    })
+    fetchMock.mockResolvedValueOnce(deepSeekReply('{"approved":false,"reason":"fake_name"}'))
+    expect(await checkProfileText(u.id, 'name', 'طاهره جداشدم')).toEqual({ approved: false, reason: 'fake_name' })
   })
 
   it('fails open on HTTP error, timeout-like rejection and bad replies (nothing logged)', async () => {

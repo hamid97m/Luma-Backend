@@ -6,6 +6,7 @@ import { sendPushToUser, isPushConfigured } from '../../push/fcm.js'
 import { appLink } from '../../push/links.js'
 import { isStandby } from '../../appMode.js'
 import { deleteAllPhotosForUser } from '../../photos/deleteAllPhotosForUser.js'
+import { forgetRemovedPhotos } from '../../photos/photoHashes.js'
 import { validateButton, type MessageButton } from '../../messaging/messageButton.js'
 import { parseChannelMessageLink } from '../../messaging/channelLink.js'
 import { scheduleUserGeo } from '../../geo/resolveCity.js'
@@ -525,6 +526,7 @@ export async function adminUsersRoutes(app: FastifyInstance) {
     // Pausing for photo review means the user must re-upload from scratch;
     // best-effort by construction, never blocks the pause response.
     if (pausedAt) await deleteAllPhotosForUser(id)
+    else await forgetRemovedPhotos(id)
 
     // Warn the user only when pausing (not on resume): push first, else a bot
     // DM if DMs are not explicitly declined (checked inside).

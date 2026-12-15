@@ -1,5 +1,6 @@
 import { sql } from '../db.js'
 import * as storage from '../storage.js'
+import { rememberRemovedPhotos } from './photoHashes.js'
 
 /** Remove every profile photo (DB rows + storage objects) for a user. Used when
  * an account is paused for photo review — the user must re-upload from scratch,
@@ -9,6 +10,7 @@ export async function deleteAllPhotosForUser(userId: string): Promise<void> {
   try {
     const photos = await sql<{ id: string }[]>`select id from user_photos where user_id = ${userId}`
     if (!photos.length) return
+    await rememberRemovedPhotos(userId, photos.map((p) => p.id))
     // A failed file delete must not keep the rows (an orphaned file is harmless):
     // log and carry on.
     await storage.remove('profile-photos', photos.map((p) => `${userId}/${p.id}`)).catch((err) => {

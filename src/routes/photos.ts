@@ -6,6 +6,7 @@ import { fetchTelegramProfilePhoto } from '../bot.js'
 import { maybeQualifyReferral } from '../referrals/rewards.js'
 import { schedulePhotoCheck } from '../moderation/photoAiCheck.js'
 import { compactPhotoPositions } from '../photos/removeExtraPhoto.js'
+import { photoRejectCode } from '../photos/photoHashes.js'
 
 const MAX_PHOTOS = 6
 
@@ -173,6 +174,12 @@ export async function photosRoutes(app: FastifyInstance) {
       return reply.status(409).send({ error: 'photo_already_confirmed' })
     }
 
+    const rejected = await photoRejectCode(req.userId, { id: photoId }, existing.map((p) => p.id))
+    if (rejected) {
+      await removePhotoFile(req.userId, photoId, req.log)
+      return reply.status(409).send({ error: rejected })
+    }
+
     // A paused user re-verifying at the photo cap: evict their oldest photo
     // (lowest position) so the fresh photo can land — and lift the pause —
     // instead of hitting max_photos_reached. Reuse the freed slot's position.
@@ -227,6 +234,14 @@ export async function photosRoutes(app: FastifyInstance) {
 
     if (!oldPhoto) return reply.status(404).send({ error: 'photo_not_found' })
 
+    // Checked before the old photo goes. Re-saving the photo being replaced is fine.
+    const others = (await photoSlots(req.userId)).filter((p) => p.id !== photoId && p.id !== newPhotoId)
+    const rejected = await photoRejectCode(req.userId, { id: newPhotoId }, others.map((p) => p.id))
+    if (rejected) {
+      await removePhotoFile(req.userId, newPhotoId, req.log)
+      return reply.status(409).send({ error: rejected })
+    }
+
     // Remove the old row + storage object, then insert the fresh one at the freed
     // position (mirrors the paused-eviction path in /confirm).
     await deletePhotoRow(photoId)
@@ -278,6 +293,9 @@ export async function photosRoutes(app: FastifyInstance) {
 
     const photo = await fetchTelegramProfilePhoto(u.telegram_id)
     if (!photo) return reply.status(409).send({ error: 'no_telegram_photo' })
+
+    const rejected = await photoRejectCode(req.userId, { bytes: photo.buffer }, existing.map((p) => p.id))
+    if (rejected) return reply.status(409).send({ error: rejected })
 
     const photoId = randomUUID()
 

@@ -26,7 +26,9 @@ const TIMEOUT_MS = 30_000
 // the check is skipped uncached; the user's next photo change retries it.
 const DEFAULT_DAILY_LIMIT = 1000
 
-export const REJECT_REASONS = ['no_face', 'not_real_person', 'celebrity_or_stock', 'nudity', 'contact_or_ad'] as const
+export const REJECT_REASONS = [
+  'no_face', 'not_real_person', 'multiple_people', 'celebrity_or_stock', 'nudity', 'contact_or_ad',
+] as const
 
 // Extra (non-main) photos may be side/back/far shots, so "no_face" alone does
 // not remove them. The rejection stays cached, so if such a photo is later
@@ -58,6 +60,7 @@ Reply with a JSON object only, exactly: {"approved": boolean, "reason": string |
 Reject (approved false) only when the photo clearly breaks one of these rules, with reason set to the rule's code:
 - "no_face": no clearly visible human face — back of the head, too far away, face hidden by a mask, emoji or sticker, or too dark or blurry to see the face.
 - "not_real_person": not a real photo of a person — cartoon, drawing, anime, AI-generated art, logo, meme, landscape, object, animal or a screenshot.
+- "multiple_people": two or more people are clearly shown — a group, couple or friends photo, or the user with a child — so it is not clear which one is the user. Only the user may be in the photo. People far in the background, blurred passers-by, a poster or a mirror reflection of the same person do not count.
 - "celebrity_or_stock": not the user's own photo — a recognizable celebrity, actor, singer, athlete, influencer or other public figure, or an image taken from the internet: a professional stock, model, fashion, magazine or advertising shot, a studio photoshoot with professional lighting and retouching, a movie or TV still, a wallpaper or Pinterest-style aesthetic picture, or any photo carrying a watermark, stock-site logo, photographer credit or another account's username.
 - "nudity": nudity or sexual content. Swimwear at a beach or pool and gym clothes are fine; exposed genitals or nipples, underwear-only shots or sexual poses are not.
 - "contact_or_ad": a visible phone number, social-media handle or ID, URL, QR code, or advertising text.

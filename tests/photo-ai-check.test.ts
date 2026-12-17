@@ -27,6 +27,8 @@ describe('parsePhotoVerdict', () => {
 
   it('keeps a known rejection code', () => {
     expect(parsePhotoVerdict('{"approved":false,"reason":"no_face"}')).toEqual({ approved: false, reason: 'no_face' })
+    expect(parsePhotoVerdict('{"approved":false,"reason":"multiple_people"}'))
+      .toEqual({ approved: false, reason: 'multiple_people' })
   })
 
   it('approves a rejection that names none of our rules', () => {

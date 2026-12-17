@@ -62,11 +62,13 @@ describe('nameHasExtraInfo', () => {
     'طاهره جداشدم', 'طاهره جدا شدم', 'طاهره جداشدم سی', 'طاهره جدا‌شده', 'مریم مطلقه', 'زهرا بیوه',
     'علی مجرد', 'رضا متاهل', 'رضا متأهل', 'سارا سی ساله', 'فاطمه هستم', 'حسین دنبال ازدواج',
     'Sara single', 'Maryam motalaghe', 'Ali mojarad',
+    'لزم', 'لز', 'سارا لزبین', 'مینا بای', 'علی گی', 'نگار همجنسگرا', 'رها دوجنس‌گرا', 'Sara lez', 'lesbian', 'Ali gay',
   ])('flags %s', (name) => expect(nameHasExtraInfo(name)).toBe(true))
 
   it.each([
     'طاهره', 'امیر حسین', 'علی تهرانی', 'رضا شیرازی', 'مریم زرگر', 'سید علی', 'علی مجردی',
     'محمد یاسین کریمی', 'منصورآقایاری', 'سارا 🌸', 'Ali Reza', 'Singleton', 'mahdi_mosavi',
+    'گیتی', 'گیسو', 'لزگی', 'بایرام', 'Bita', 'Gaya', 'Lezli', 'Transo',
   ])('allows %s', (name) => expect(nameHasExtraInfo(name)).toBe(false))
 })
 

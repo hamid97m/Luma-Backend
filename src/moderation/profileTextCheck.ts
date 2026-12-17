@@ -105,10 +105,11 @@ export function regexFindsContactInfo(text: string): boolean {
   return hasPhoneNumber(t) || CONTACT_PATTERNS.some((re) => re.test(t))
 }
 
-// Words that are never part of a name: marital status, age, "I am", "looking for".
+// Words that are never part of a name: marital status, age, "I am", "looking for",
+// sexual orientation / gender identity labels ("لزم" = "I'm a lesbian").
 // Whole words only, so surnames that merely contain one ("مجردی") stay allowed.
 const NAME_EXTRA_WORDS =
-  /(?<![\p{L}\p{M}])(?:جدا\s?شد(?:م|ه|ه\s?ام)|مطلقه(?:\s?ام)?|طلاق|بیوه(?:\s?ام)?|مجرد(?:م)?|مت[اأ]هل(?:م)?|هستم|ساله|سالمه|دنبال|joda\s?shod(?:am|e|eh)|motall?agh?eh?|mojarr?ad|mote?ahh?el|divorced|single|married)(?![\p{L}\p{M}])/iu
+  /(?<![\p{L}\p{M}])(?:جدا\s?شد(?:م|ه|ه\s?ام)|مطلقه(?:\s?ام)?|طلاق|بیوه(?:\s?ام)?|مجرد(?:م)?|مت[اأ]هل(?:م)?|هستم|ساله|سالمه|دنبال|joda\s?shod(?:am|e|eh)|motall?agh?eh?|mojarr?ad|mote?ahh?el|divorced|single|married|لز(?:م|بین(?:م)?)?|گی(?:م)?|همجنس\s?گرا(?:م)?|دو\s?جنس\s?گرا(?:م)?|بای(?:م)?|ترنس(?:م)?|ترانس(?:م)?|lez(?:z|am|bian|bin)?|lesbian|gay|bi(?:sexual)?|trans(?:gender)?|queer)(?![\p{L}\p{M}])/iu
 
 /** True when a name carries extra info such as "طاهره جداشدم" or "علی مجرد". */
 export function nameHasExtraInfo(name: string): boolean {
@@ -124,7 +125,7 @@ You get a JSON object {"field": "name" | "bio" | "icebreaker_answer", "text": st
 Reply with a JSON object only, exactly: {"approved": boolean, "reason": string | null}, and for field "name" also "name_gender": "man" | "woman" | "unisex" | "unknown".
 Reject (approved false) only when the text clearly breaks one of these rules, with reason set to the rule's code:
 - "contact_info": any way to contact the user outside the app — phone number (also written with spaces, words or mixed digits), Telegram/Instagram/WhatsApp/Snapchat username or ID (also obfuscated, e.g. "insta: ali_r", "آیدی تل", "پیج اینستام", "add me on ..."), @username, t.me or any link/URL, email address.
-- "fake_name": ONLY for field "name". Not a plausible personal first name or nickname: a celebrity or fictional character name, a brand, "admin"/"support"/"test"/"bot", random letters or keyboard mash, a sentence, greeting or phrase ("سلام", "hi", "دنبال دوست"), or only emoji/symbols. ALSO reject a real name that has extra information or words added to it: the name field must hold ONLY the name. Examples to reject: marital status ("طاهره جداشدم", "مریم مطلقه", "علی مجرد"), age ("سارا سی ساله"), city ("رضا از تهران", "نگار شیرازی هستم"), job ("علی راننده"), feelings or situation ("مینا تنها", "Sara lonely"), what they want ("حسین دنبال ازدواج").
+- "fake_name": ONLY for field "name". Not a plausible personal first name or nickname: a celebrity or fictional character name, a brand, "admin"/"support"/"test"/"bot", random letters or keyboard mash, a sentence, greeting or phrase ("سلام", "hi", "دنبال دوست"), or only emoji/symbols. ALSO reject a real name that has extra information or words added to it: the name field must hold ONLY the name. Examples to reject: marital status ("طاهره جداشدم", "مریم مطلقه", "علی مجرد"), age ("سارا سی ساله"), city ("رضا از تهران", "نگار شیرازی هستم"), job ("علی راننده"), feelings or situation ("مینا تنها", "Sara lonely"), what they want ("حسین دنبال ازدواج"), sexual orientation or gender identity ("سارا لزبین", "مینا بای", "علی گی", "Sara lez")). Reject also a name that is ONLY such a word or label: "لزم", "لز", "بای", "گی", "lesbian", "gay", "bi", "ترنس", "مجرد", "تنها", "دختر", "پسر", "خانم" alone are not names.
 - "offensive": anything written to insult, hurt or upset other people: insults, swearing or profanity (including Persian slang and Finglish swear words); hate or mocking of any group, ethnicity, nationality, religion, gender or sexuality; threats, harassment or bullying; body-shaming; degrading or hateful statements about men or women in general; gore or glorified violence; promoting drugs; provocative political or religious statements aimed at offending others.
 - "sexual": explicit sexual content, sexual solicitation or offering sexual services.
 - "ad_or_spam": advertising, selling, money or crypto offers, channel/group/page promotion, paid services.

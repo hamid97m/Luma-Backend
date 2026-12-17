@@ -6,6 +6,7 @@ import { captureReferralAttribution } from './referrals/attribution.js'
 import { captureJoinTag } from './joinTags/attribution.js'
 import { captureAskAttribution } from './asks/service.js'
 import type { TelegramUser } from './types.js'
+import { isFaceVerifySignupOn } from './faceVerify/config.js'
 
 export type Identity =
   | { kind: 'telegram'; tgUser: TelegramUser; startParam?: string | null }
@@ -14,7 +15,14 @@ export type Identity =
 
 type ProfileWithPhotos = NonNullable<Awaited<ReturnType<typeof getProfileWithPhotos>>>
 
-export type AuthUser = { id: string; name: string; setupComplete: boolean; locale: string | null } | ProfileWithPhotos
+export type AuthUser =
+  | {
+      id: string; name: string; setupComplete: boolean; locale: string | null
+      faceVerificationRequired: boolean
+      /** Onboarding shows the selfie step before the photo step. */
+      faceVerificationSignup: boolean
+    }
+  | ProfileWithPhotos
 
 export type SignInResult =
   | { ok: true; userId: string; user: AuthUser; isNewUser: boolean }
@@ -28,11 +36,14 @@ type AccountRow = {
   id: string; name: string; age: number; gender: string; looking_for: string
   bio: string | null; deleted_at: string | null; banned_at: string | null; locale: string | null
   suspended_until?: Date | string | null
+  face_verification_required_at?: Date | string | null
 }
 
 /** The sign-in response for a known user: the full profile once setup is done
  *  (so the splash screen skips a /profile/me round trip), else the short form. */
-async function buildAuthUser(row: Pick<AccountRow, 'id' | 'name' | 'age' | 'locale'>): Promise<AuthUser> {
+type AuthRow = Pick<AccountRow, 'id' | 'name' | 'age' | 'locale' | 'face_verification_required_at'>
+
+async function buildAuthUser(row: AuthRow): Promise<AuthUser> {
   const setupComplete = row.age > 0
   if (setupComplete) {
     const fullProfile = await getProfileWithPhotos(row.id)
@@ -40,15 +51,19 @@ async function buildAuthUser(row: Pick<AccountRow, 'id' | 'name' | 'age' | 'loca
   }
   // null = the user has never picked a language; the client shows the
   // first-open picker. Never default to 'fa' here.
-  return { id: row.id, name: row.name, setupComplete, locale: row.locale ?? null }
+  return {
+    id: row.id, name: row.name, setupComplete, locale: row.locale ?? null,
+    faceVerificationRequired: row.face_verification_required_at != null,
+    faceVerificationSignup: await isFaceVerifySignupOn(),
+  }
 }
 
 /** The sign-in response shape for an existing user; null when not found. */
 export async function loadAuthUser(userId: string): Promise<AuthUser | null> {
-  let row: Pick<AccountRow, 'id' | 'name' | 'age' | 'locale'> | undefined
+  let row: AuthRow | undefined
   try {
-    ;[row] = await sql<Pick<AccountRow, 'id' | 'name' | 'age' | 'locale'>[]>`
-      select id, name, age, locale from users where id = ${userId}`
+    ;[row] = await sql<AuthRow[]>`
+      select id, name, age, locale, face_verification_required_at from users where id = ${userId}`
   } catch {
     return null
   }
@@ -67,22 +82,26 @@ async function findAccount(
   try {
     if (identity.kind === 'telegram') {
       const [row] = await sql<AccountRow[]>`
-        select id, name, age, gender, looking_for, bio, deleted_at, banned_at, suspended_until, locale
+        select id, name, age, gender, looking_for, bio, deleted_at, banned_at, suspended_until, locale,
+               face_verification_required_at
         from users where telegram_id = ${identity.tgUser.id}`
       return { row, attach: {} }
     }
     if (identity.kind === 'phone') {
       const [row] = await sql<AccountRow[]>`
-        select id, name, age, gender, looking_for, bio, deleted_at, banned_at, suspended_until, locale
+        select id, name, age, gender, looking_for, bio, deleted_at, banned_at, suspended_until, locale,
+               face_verification_required_at
         from users where phone = ${identity.phone}`
       return { row, attach: {} }
     }
     const [bySub] = await sql<AccountRow[]>`
-      select id, name, age, gender, looking_for, bio, deleted_at, banned_at, suspended_until, locale
+      select id, name, age, gender, looking_for, bio, deleted_at, banned_at, suspended_until, locale,
+               face_verification_required_at
       from users where google_sub = ${identity.sub}`
     if (bySub) return { row: bySub, attach: {} }
     const [byEmail] = await sql<(AccountRow & { google_sub: string | null })[]>`
-      select id, name, age, gender, looking_for, bio, deleted_at, banned_at, suspended_until, locale, google_sub
+      select id, name, age, gender, looking_for, bio, deleted_at, banned_at, suspended_until, locale,
+               face_verification_required_at, google_sub
       from users where email = ${normalizeEmail(identity.email)}`
     if (!byEmail) return { attach: {} }
     if (byEmail.google_sub !== null) return { attach: {}, mismatch: true }
@@ -187,6 +206,6 @@ export async function signIn(identity: Identity): Promise<SignInResult> {
   }
 
   return {
-    ok: true, userId: created.id, user: await buildAuthUser({ ...created, age: 0, locale: null }), isNewUser: true,
+    ok: true, userId: created.id, user: await buildAuthUser({ ...created, age: 0, locale: null, face_verification_required_at: null }), isNewUser: true,
   }
 }

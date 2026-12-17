@@ -96,6 +96,18 @@ describe('POST /signup-events', () => {
     expect(await rows()).toHaveLength(1)
   })
 
+  it('accepts the face-verification step and events', async () => {
+    const names = ['face_camera_error', 'face_submit', 'face_captured', 'face_rejected']
+    const res = await post(body([
+      { name: 'step_view', step: 'face' },
+      ...names.map((name) => ({ name, step: 'face', detail: 'not_turned' })),
+    ]))
+    expect(res.statusCode).toBe(204)
+    const stored = await rows()
+    expect(stored.map((r) => r.name)).toEqual(['step_view', ...names])
+    expect(stored.every((r) => r.step === 'face')).toBe(true)
+  })
+
   it('nulls anything that could be free text', async () => {
     const res = await post(body([
       { name: 'photo_failed', detail: 'file:401' },

@@ -5,6 +5,7 @@ import { randomUUID } from 'crypto'
 import { fetchTelegramProfilePhoto } from '../bot.js'
 import { maybeQualifyReferral } from '../referrals/rewards.js'
 import { schedulePhotoCheck } from '../moderation/photoAiCheck.js'
+import { scheduleFaceEvaluation } from '../faceVerify/service.js'
 import { compactPhotoPositions } from '../photos/removeExtraPhoto.js'
 import { photoRejectCode } from '../photos/photoHashes.js'
 
@@ -206,6 +207,8 @@ export async function photosRoutes(app: FastifyInstance) {
 
     await maybeQualifyReferral(req.userId)
     schedulePhotoCheck(req.userId, req.log)
+    // Signup face check: compare the selfie with the photos (async, best-effort).
+    scheduleFaceEvaluation(req.userId, req.log)
 
     return { photo: { id: photoId, url: publicUrl, position: nextPosition } }
   })
@@ -262,6 +265,8 @@ export async function photosRoutes(app: FastifyInstance) {
     await liftPhotoReviewPause(req.userId)
 
     schedulePhotoCheck(req.userId, req.log)
+    // Signup face check: compare the selfie with the photos (async, best-effort).
+    scheduleFaceEvaluation(req.userId, req.log)
 
     return { photo: { id: newPhotoId, url: publicUrl, position: oldPhoto.position } }
   })
@@ -333,6 +338,8 @@ export async function photosRoutes(app: FastifyInstance) {
 
     await maybeQualifyReferral(req.userId)
     schedulePhotoCheck(req.userId, req.log)
+    // Signup face check: compare the selfie with the photos (async, best-effort).
+    scheduleFaceEvaluation(req.userId, req.log)
 
     return { photo: { id: photoId, url: publicUrl, position: nextPosition } }
   })

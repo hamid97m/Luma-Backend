@@ -51,7 +51,7 @@ describe('POST /auth/verify', () => {
       telegram_id: 42, username: 'hamid', name: 'Hamid', age: 0, gender: 'man', looking_for: 'women',
       allows_write_to_pm: null,
     })
-    expect(res.json().user).toEqual({ id: row.id, name: 'Hamid', setupComplete: false, locale: null })
+    expect(res.json().user).toEqual({ id: row.id, name: 'Hamid', setupComplete: false, locale: null, faceVerificationRequired: false, faceVerificationSignup: true })
   })
 
   it('stores allows_write_to_pm only when Telegram sent it', async () => {

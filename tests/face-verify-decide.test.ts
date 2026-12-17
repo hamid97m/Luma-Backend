@@ -1,0 +1,133 @@
+import { describe, it, expect, afterEach } from 'vitest'
+import {
+  validateSelfies, decide, cosineSim, largestFace, thresholdsFromEnv, type Selfies,
+} from '../src/faceVerify/decide.js'
+import { emb, face } from './helpers/faces.js'
+import type { DetectedFace } from '../src/faceVerify/engine.js'
+
+const W = 1000
+function selfies(over: Partial<Record<'front' | 'left' | 'right', DetectedFace[]>> = {}): Selfies {
+  return {
+    front: { faces: over.front ?? [face({ yaw: 0.05 })], width: W },
+    left: { faces: over.left ?? [face({ yaw: 0.5, deg: 30 })], width: W },
+    right: { faces: over.right ?? [face({ yaw: -0.5, deg: 40 })], width: W },
+  }
+}
+
+describe('validateSelfies', () => {
+  it('accepts a good set', () => {
+    expect(validateSelfies(selfies())).toBeNull()
+  })
+
+  it('no_face names the pose', () => {
+    expect(validateSelfies(selfies({ left: [] }))).toEqual({ code: 'no_face', pose: 'left' })
+  })
+
+  it('multiple_faces when a second face is ≥ 25 % of the largest area', () => {
+    // 200² = 40000; 100² = 10000 → exactly 25 %.
+    expect(validateSelfies(selfies({ front: [face({ yaw: 0 }), face({ x: 600, w: 100 })] })))
+      .toEqual({ code: 'multiple_faces', pose: 'front' })
+    // 90² = 8100 < 25 % → ignored background face.
+    expect(validateSelfies(selfies({ front: [face({ x: 600, w: 90 }), face({ yaw: 0 })] }))).toBeNull()
+  })
+
+  it('face_too_small when the box is narrower than 15 % of the image', () => {
+    expect(validateSelfies(selfies({ right: [face({ w: 149, yaw: -0.5 })] })))
+      .toEqual({ code: 'face_too_small', pose: 'right' })
+    expect(validateSelfies(selfies({ right: [face({ w: 150, yaw: -0.5 })] }))).toBeNull()
+  })
+
+  it('not_frontal when the front |yaw| > 0.25', () => {
+    expect(validateSelfies(selfies({ front: [face({ yaw: -0.26 })] }))).toEqual({ code: 'not_frontal', pose: 'front' })
+    expect(validateSelfies(selfies({ front: [face({ yaw: 0.25 })] }))).toBeNull()
+  })
+
+  it('not_turned when a side |yaw| < 0.30', () => {
+    expect(validateSelfies(selfies({ left: [face({ yaw: 0.29 })] }))).toEqual({ code: 'not_turned', pose: 'left' })
+    expect(validateSelfies(selfies({ right: [face({ yaw: -0.1 })] }))).toEqual({ code: 'not_turned', pose: 'right' })
+  })
+
+  it('same_side when both side shots turn the same way; which side is "left" is not enforced', () => {
+    expect(validateSelfies(selfies({ left: [face({ yaw: 0.5 })], right: [face({ yaw: 0.6 })] })))
+      .toEqual({ code: 'same_side' })
+    // Mirrored device: left negative, right positive — fine.
+    expect(validateSelfies(selfies({ left: [face({ yaw: -0.5 })], right: [face({ yaw: 0.5 })] }))).toBeNull()
+  })
+
+  it('checks codes in spec order (no_face before multiple_faces on another pose)', () => {
+    expect(validateSelfies(selfies({ front: [face(), face()], right: [] })))
+      .toEqual({ code: 'no_face', pose: 'right' })
+  })
+})
+
+describe('decide', () => {
+  it('passes a clear match: profileMatch = max over profile faces, selfConsistency = min of side cosines', () => {
+    const d = decide(selfies(), [emb(80), emb(10)])
+    expect(d.status).toBe('passed')
+    expect(d.profileMatch).toBeCloseTo(Math.cos((10 * Math.PI) / 180), 5)
+    expect(d.selfConsistency).toBeCloseTo(Math.cos((40 * Math.PI) / 180), 5)
+    expect(d.yawFront).toBeCloseTo(0.05)
+    expect(d.yawLeft).toBeCloseTo(0.5)
+    expect(d.yawRight).toBeCloseTo(-0.5)
+    expect(d.error).toBeNull()
+  })
+
+  it('reviews a weak profile match', () => {
+    // cos 70° ≈ 0.34 < 0.40
+    expect(decide(selfies(), [emb(70)]).status).toBe('review')
+  })
+
+  it('reviews when the selfies disagree with each other', () => {
+    // right shot at 85° → cos ≈ 0.087 < 0.20
+    const s = selfies({ right: [face({ yaw: -0.5, deg: 85 })] })
+    expect(decide(s, [emb(0)]).status).toBe('review')
+  })
+
+  it('reviews with error no_profile_face when no profile photo has a face', () => {
+    expect(decide(selfies(), [])).toMatchObject({ status: 'review', profileMatch: null, error: 'no_profile_face' })
+  })
+
+  it('honours custom thresholds', () => {
+    expect(decide(selfies(), [emb(70)], { matchPass: 0.3, selfMin: 0.2 }).status).toBe('passed')
+  })
+})
+
+describe('helpers', () => {
+  afterEach(() => {
+    delete process.env.FACE_MATCH_PASS
+    delete process.env.FACE_SELF_MIN
+  })
+
+  it('cosineSim and largestFace', () => {
+    expect(cosineSim(emb(0), emb(60))).toBeCloseTo(0.5, 5)
+    expect(cosineSim(new Float32Array(3), emb(0))).toBe(0)
+    const big = face({ w: 300 })
+    expect(largestFace([face(), big, face({ w: 50 })])).toBe(big)
+    expect(largestFace([])).toBeNull()
+  })
+
+  it('thresholds default to 0.40 / 0.20 and read the env', () => {
+    expect(thresholdsFromEnv()).toEqual({ matchPass: 0.4, selfMin: 0.2 })
+    process.env.FACE_MATCH_PASS = '0.5'
+    process.env.FACE_SELF_MIN = 'nope'
+    expect(thresholdsFromEnv()).toEqual({ matchPass: 0.5, selfMin: 0.2 })
+  })
+})
+
+describe('yaw limits', () => {
+  afterEach(() => {
+    delete process.env.FACE_YAW_FRONT_MAX
+    delete process.env.FACE_YAW_SIDE_MIN
+  })
+
+  it('default 0.25 / 0.30, overridable from the env', async () => {
+    const { yawLimitsFromEnv } = await import('../src/faceVerify/decide.js')
+    expect(yawLimitsFromEnv()).toEqual({ frontMax: 0.25, sideMin: 0.3 })
+    process.env.FACE_YAW_SIDE_MIN = '0.2'
+    const limits = yawLimitsFromEnv()
+    expect(limits).toEqual({ frontMax: 0.25, sideMin: 0.2 })
+    const s = selfies({ left: [face({ yaw: 0.22 })], right: [face({ yaw: -0.22 })] })
+    expect(validateSelfies(s)).toEqual({ code: 'not_turned', pose: 'left' })
+    expect(validateSelfies(s, limits)).toBeNull()
+  })
+})

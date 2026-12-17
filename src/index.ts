@@ -8,6 +8,7 @@ import { runPurchaseMessageJob } from './jobs/purchaseMessage.js'
 import { runTonPaysSweepJob } from './jobs/tonpaysSweep.js'
 import { runLikeRevealJob } from './jobs/likeReveal.js'
 import { runAskJob } from './asks/job.js'
+import { runFaceSelfieCleanupJob } from './jobs/faceSelfieCleanup.js'
 import { trackJob, startMetricsServer, initJobMetrics } from './metrics.js'
 import { msUntilNextTehranHour } from './likes/revealPick.js'
 import { cleanupInterruptedBroadcasts } from './messaging/broadcast.js'
@@ -26,6 +27,8 @@ const TONPAYS_SWEEP_FIRST_RUN_DELAY_MS = 120_000
 const TONPAYS_SWEEP_INTERVAL_MS = 10 * 60 * 1000
 const ASK_JOB_FIRST_RUN_DELAY_MS = 150_000
 const ASK_JOB_INTERVAL_MS = 15 * 60 * 1000
+const FACE_CLEANUP_FIRST_RUN_DELAY_MS = 180_000
+const FACE_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000
 
 // The bot's own public base URL — where Telegram POSTs webhook updates.
 // Required in live mode.
@@ -55,7 +58,7 @@ const isLive = process.env.NODE_ENV === 'production' && !isStandby()
 if (isLive) {
   // Route must be registered before app.listen(); initWebhook (below) runs after.
   mountWebhook(app)
-  initJobMetrics(['fake_liker', 'purchase_message', 'tonpays_sweep', 'like_reveal', 'ask_friend'])
+  initJobMetrics(['fake_liker', 'purchase_message', 'tonpays_sweep', 'like_reveal', 'ask_friend', 'face_selfie_cleanup'])
 
   const runFakeLikerSafely = async () => {
     try {
@@ -136,6 +139,20 @@ if (isLive) {
     }, delayMs)
   }
   scheduleAskJobRun(ASK_JOB_FIRST_RUN_DELAY_MS)
+
+  // Face-verification selfies are kept FACE_SELFIE_RETENTION_DAYS (default 7),
+  // then deleted daily. Idempotent, so a run right after a deploy is harmless.
+  const scheduleFaceCleanup = (delayMs: number) => {
+    setTimeout(async () => {
+      try {
+        await trackJob('face_selfie_cleanup', () => runFaceSelfieCleanupJob())
+      } catch (err) {
+        app.log.warn({ err }, 'face selfie cleanup: scheduled run failed')
+      }
+      scheduleFaceCleanup(FACE_CLEANUP_INTERVAL_MS)
+    }, delayMs)
+  }
+  scheduleFaceCleanup(FACE_CLEANUP_FIRST_RUN_DELAY_MS)
 
   // Re-anchor to 18:00 Tehran after every run (a flat 24h from completion would
   // drift later each day by however long the job took).

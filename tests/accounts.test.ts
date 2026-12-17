@@ -20,7 +20,7 @@ describe('signIn', () => {
     })
     if (!res.ok) return
     expect(res.userId).toBe(rows[0].id)
-    expect(res.user).toEqual({ id: rows[0].id, name: 'Ali', setupComplete: false, locale: null })
+    expect(res.user).toEqual({ id: rows[0].id, name: 'Ali', setupComplete: false, locale: null, faceVerificationRequired: false, faceVerificationSignup: true })
   })
 
   it('google matches existing email-only user and attaches google_sub', async () => {

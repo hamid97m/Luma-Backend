@@ -12,6 +12,7 @@ import { parseChannelMessageLink } from '../../messaging/channelLink.js'
 import { scheduleUserGeo } from '../../geo/resolveCity.js'
 import { isLocale, type Locale } from '../../i18n/index.js'
 import { getGenderFlag } from '../../moderation/genderFlags.js'
+import { latestFaceVerification } from './face-verifications.js'
 
 export const PAGE_SIZE = 20
 
@@ -199,7 +200,7 @@ export async function adminUsersRoutes(app: FastifyInstance) {
     if (!user) return reply.status(404).send({ error: 'user_not_found' })
 
     try {
-      const [photos, [counts], matchRows, deviceRows, deletionRows, genderFlag] = await Promise.all([
+      const [photos, [counts], matchRows, deviceRows, deletionRows, genderFlag, faceLatest] = await Promise.all([
         sql<{ url: string }[]>`select url, position from user_photos where user_id = ${id} order by position asc`,
         sql<{ swipes_given: number; likes_received: number; messages_sent: number }[]>`
           select
@@ -222,6 +223,7 @@ export async function adminUsersRoutes(app: FastifyInstance) {
           select reason, note, created_at from account_deletion_reasons
           where user_id = ${id} order by created_at desc, id desc`,
         getGenderFlag(id),
+        latestFaceVerification(id),
       ])
       const devices = deviceRows.map((d) => ({
         deviceId: d.device_id,
@@ -265,6 +267,9 @@ export async function adminUsersRoutes(app: FastifyInstance) {
         devices,
         deletionReasons: deletionRows.map((r) => ({ reason: r.reason, note: r.note, createdAt: r.created_at })),
         genderFlag,
+        faceVerificationRequiredAt: user.face_verification_required_at ?? null,
+        faceVerifiedAt: user.face_verified_at ?? null,
+        faceVerificationLatest: faceLatest,
       }
     } catch (err) {
       req.log.error({ err }, 'user detail fetch failed')

@@ -31,7 +31,8 @@ export async function getProfileWithPhotos(userId: string) {
   try {
     ;[user] = await sql`
       select id, name, age, gender, looking_for, bio, interests, location, icebreaker_prompt,
-             icebreaker_answer, is_active, paused_at, locale, account_status, phone
+             icebreaker_answer, is_active, paused_at, locale, account_status, phone,
+             face_verification_required_at
       from users where id = ${userId}`
   } catch {
     return null
@@ -44,7 +45,11 @@ export async function getProfileWithPhotos(userId: string) {
 
   const setupComplete = user.age > 0
 
-  return { ...user, photos, setupComplete, paused: Boolean(user.paused_at) }
+  const { face_verification_required_at: faceRequiredAt, ...rest } = user
+  return {
+    ...rest, photos, setupComplete, paused: Boolean(user.paused_at),
+    faceVerificationRequired: faceRequiredAt != null,
+  }
 }
 
 export async function profileRoutes(app: FastifyInstance) {

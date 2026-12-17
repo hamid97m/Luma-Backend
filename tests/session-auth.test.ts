@@ -123,7 +123,7 @@ describe('Bearer session auth', () => {
     const res = await app.inject({ method: 'GET', url: '/auth/me', headers: bearer(signSessionToken(u.id)) })
 
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toEqual({ user: { id: u.id, name: 'New', setupComplete: false, locale: null } })
+    expect(res.json()).toEqual({ user: { id: u.id, name: 'New', setupComplete: false, locale: null, faceVerificationRequired: false, faceVerificationSignup: true } })
   })
 
   it('GET /auth/me without auth → 401 missing_auth', async () => {

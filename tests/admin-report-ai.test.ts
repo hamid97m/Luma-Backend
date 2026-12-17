@@ -19,12 +19,12 @@ describe('admin API for AI report review', () => {
 
   it('moderation config carries reportAiMode + reportSuspendDays and validates them', async () => {
     expect((await get('/admin/moderation/config')).json()).toEqual({
-      photoReportThreshold: 3, reportAiMode: 'auto', reportSuspendDays: 3,
+      photoReportThreshold: 3, reportAiMode: 'auto', reportSuspendDays: 3, faceVerifySignup: true,
     })
     const ok = await app.inject({
       method: 'PUT', url: '/admin/moderation/config', headers, payload: { reportAiMode: 'review', reportSuspendDays: 7 },
     })
-    expect(ok.json()).toEqual({ photoReportThreshold: 3, reportAiMode: 'review', reportSuspendDays: 7 })
+    expect(ok.json()).toEqual({ photoReportThreshold: 3, reportAiMode: 'review', reportSuspendDays: 7, faceVerifySignup: true })
 
     for (const [payload, error] of [
       [{ reportAiMode: 'yolo' }, 'invalid_report_ai_mode'],

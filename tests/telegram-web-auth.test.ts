@@ -81,7 +81,7 @@ describe('POST /auth/telegram-web', () => {
     expect(res.statusCode).toBe(200)
     const [row] = await sql`select id, telegram_id, username, name from users`
     expect(row).toMatchObject({ telegram_id: 777, username: 'reza', name: 'Reza' })
-    expect(res.json().user).toEqual({ id: row.id, name: 'Reza', setupComplete: false, locale: null })
+    expect(res.json().user).toEqual({ id: row.id, name: 'Reza', setupComplete: false, locale: null, faceVerificationRequired: false, faceVerificationSignup: true })
   })
 
   it.each([

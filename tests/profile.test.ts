@@ -47,6 +47,7 @@ describe('GET /profile/me', () => {
       ],
       setupComplete: true,
       paused: false,
+      faceVerificationRequired: false,
     })
   })
 

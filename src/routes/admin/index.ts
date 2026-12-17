@@ -21,6 +21,7 @@ import { adminSignupFunnelRoutes } from './signup-funnel.js'
 import { adminDeletionReasonsRoutes } from './deletion-reasons.js'
 import { adminAskFriendRoutes } from './ask-friend.js'
 import { adminReportAiChecksRoutes } from './report-ai-checks.js'
+import { adminFaceVerificationRoutes } from './face-verifications.js'
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -68,4 +69,5 @@ export async function adminRoutes(app: FastifyInstance) {
   await app.register(adminDeletionReasonsRoutes)
   await app.register(adminReportAiChecksRoutes)
   await app.register(adminAskFriendRoutes)
+  await app.register(adminFaceVerificationRoutes)
 }

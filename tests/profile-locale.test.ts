@@ -127,7 +127,7 @@ describe('POST /auth/verify — locale', () => {
 
     expect(res.statusCode).toBe(200)
     const [created] = await sql`select id from users where telegram_id = 42`
-    expect(res.json().user).toEqual({ id: created.id, name: 'Hamid', setupComplete: false, locale: null })
+    expect(res.json().user).toEqual({ id: created.id, name: 'Hamid', setupComplete: false, locale: null, faceVerificationRequired: false, faceVerificationSignup: true })
   })
 
   it('returns the stored locale for an existing user who has not finished setup', async () => {
@@ -137,7 +137,7 @@ describe('POST /auth/verify — locale', () => {
     const res = await verify()
 
     expect(res.statusCode).toBe(200)
-    expect(res.json().user).toEqual({ id: u.id, name: 'Hamid', setupComplete: false, locale: 'en' })
+    expect(res.json().user).toEqual({ id: u.id, name: 'Hamid', setupComplete: false, locale: 'en', faceVerificationRequired: false, faceVerificationSignup: true })
   })
 
   it('returns the stored locale for an existing user with a complete profile', async () => {

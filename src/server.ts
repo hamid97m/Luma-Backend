@@ -36,6 +36,7 @@ import { eventsRoutes } from './realtime/eventsRoute.js'
 import { registerHttpMetrics } from './metrics.js'
 import { parseClientInfo } from './devices/clientInfo.js'
 import { recordDevice } from './devices/record.js'
+import { faceVerificationRoutes } from './routes/faceVerification.js'
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -67,6 +68,15 @@ export function isPausedExempt(method: string, url: string): boolean {
     path === '/profile/me/photos/from-telegram' ||
     /^\/profile\/me\/photos\/[^/]+\/replace$/.test(path)
   )
+}
+
+/** A user required to verify their face may only load their status, submit
+ *  the selfies, bootstrap (/auth/me) and manage their push token. */
+export function isFaceVerifyExempt(method: string, url: string): boolean {
+  const path = url.split('?')[0]
+  if (method === 'GET') return path === '/auth/me' || path === '/face-verification/status'
+  if ((method === 'PUT' || method === 'DELETE') && path === '/devices/push-token') return true
+  return method === 'POST' && path === '/face-verification'
 }
 
 const RATE_LIMIT_PER_MIN = 120
@@ -182,9 +192,10 @@ export async function buildApp(): Promise<FastifyInstance> {
     const [data] = await sql<{
       id: string; deleted_at: string | null; banned_at: string | null
       paused_at: string | null; last_active: string | null
+      face_verification_required_at: Date | null
       suspended_until: Date | null; suspended: boolean
     }[]>`
-      select id, deleted_at, banned_at, paused_at, last_active,
+      select id, deleted_at, banned_at, paused_at, last_active, face_verification_required_at,
              suspended_until, coalesce(suspended_until > now(), false) as suspended
       from users where ${where}`
 
@@ -200,6 +211,10 @@ export async function buildApp(): Promise<FastifyInstance> {
     recordDevice(data.id, parseClientInfo(req.headers, authKind), req.log)
     if (req.isPaused && !isPausedExempt(req.method, req.url)) {
       return reply.status(403).send({ error: 'account_paused' })
+    }
+    // Paused takes precedence (checked first): the photo comes before the selfie.
+    if (data.face_verification_required_at && !req.isPaused && !isFaceVerifyExempt(req.method, req.url)) {
+      return reply.status(403).send({ error: 'face_verification_required' })
     }
 
     if (data.last_active && Date.now() - new Date(data.last_active).getTime() > LAST_ACTIVE_THROTTLE_MS) {
@@ -235,6 +250,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(referralRoutes)
   await app.register(asksRoutes)
   await app.register(signupEventsRoutes)
+  await app.register(faceVerificationRoutes)
   await app.register(adminRoutes, { prefix: '/admin' })
   await app.register(tonpaysWebhookRoutes)
   await app.register(mediaRoutes)

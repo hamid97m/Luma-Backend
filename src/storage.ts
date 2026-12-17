@@ -15,10 +15,10 @@ import { dirname, join, resolve } from 'node:path'
  * their names.
  */
 
-export type Bucket = 'profile-photos' | 'photo-ai-evidence'
+export type Bucket = 'profile-photos' | 'photo-ai-evidence' | 'face-verification'
 
 const PUBLIC_BUCKETS: ReadonlySet<Bucket> = new Set(['profile-photos'])
-const BUCKETS: ReadonlySet<string> = new Set<Bucket>(['profile-photos', 'photo-ai-evidence'])
+const BUCKETS: ReadonlySet<string> = new Set<Bucket>(['profile-photos', 'photo-ai-evidence', 'face-verification'])
 
 const UPLOAD_TTL_S = 2 * 60 * 60 // signed upload URLs live 2h
 

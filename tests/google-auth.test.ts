@@ -27,7 +27,7 @@ describe('POST /auth/google', () => {
     const [row] = await sql`select id, email, google_sub, name from users`
     expect(row).toMatchObject({ email: 'ali@gmail.com', google_sub: 'g-1', name: 'Ali' })
     const { token, user } = res.json()
-    expect(user).toEqual({ id: row.id, name: 'Ali', setupComplete: false, locale: null })
+    expect(user).toEqual({ id: row.id, name: 'Ali', setupComplete: false, locale: null, faceVerificationRequired: false, faceVerificationSignup: true })
     const me = await app.inject({ method: 'GET', url: '/auth/me', headers: { authorization: `Bearer ${token}` } })
     expect(me.json().user).toMatchObject({ id: row.id })
   })

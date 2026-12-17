@@ -8,9 +8,10 @@ const MAX_EVENTS = 20
 const EVENT_NAMES = new Set([
   'app_open', 'auth_ok', 'auth_failed', 'login_view', 'picker_view', 'picker_done', 'step_view',
   'photo_pick', 'photo_ok', 'photo_failed', 'submit_ok', 'submit_failed', 'page_hidden',
+  'face_camera_error', 'face_submit', 'face_captured', 'face_rejected',
 ])
 /** Onboarding order; the admin funnel sorts by it too. */
-export const SIGNUP_STEPS = ['picker', 'name', 'city', 'age', 'gender', 'pref', 'interests', 'photo']
+export const SIGNUP_STEPS = ['picker', 'name', 'city', 'age', 'gender', 'pref', 'interests', 'face', 'photo']
 const PLATFORMS = ['telegram', 'web', 'android']
 // This table must never hold user-typed content, so anything else is stored as null.
 const DETAIL_RE = /^[a-z0-9_:.-]{1,32}$/

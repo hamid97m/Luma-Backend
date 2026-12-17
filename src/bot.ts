@@ -408,6 +408,20 @@ export async function notifyPaused(toTelegramId: number, locale: Locale | null):
   await bot.api.sendMessage(toTelegramId, t.notify.paused, { reply_markup: keyboard })
 }
 
+/** DM: an admin asked the user to verify their face (three selfies in the app). */
+export async function notifyFaceVerifyRequired(toTelegramId: number, locale: Locale | null): Promise<void> {
+  const t = tFor(locale)
+  const keyboard = new InlineKeyboard().webApp(t.bot.openAppButton, process.env.WEB_URL!)
+  await getBot().api.sendMessage(toTelegramId, t.notify.faceVerifyRequired, { reply_markup: keyboard })
+}
+
+/** DM: an admin rejected the user's face verification; they can try again. */
+export async function notifyFaceVerifyRejected(toTelegramId: number, locale: Locale | null): Promise<void> {
+  const t = tFor(locale)
+  const keyboard = new InlineKeyboard().webApp(t.bot.openAppButton, process.env.WEB_URL!)
+  await getBot().api.sendMessage(toTelegramId, t.notify.faceVerifyRejected, { reply_markup: keyboard })
+}
+
 /** Text of the fake-photo warning (also the push body). */
 export function fakePhotoWarningText(locale: Locale | null, gender: string | null): string {
   const t = tFor(locale)

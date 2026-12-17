@@ -1,6 +1,6 @@
 import {
   notifyMatch, notifyNewLike, notifyNewMessage, notifyGiftIntro, notifyReferralQualified, notifyReferralReward,
-  notifyPremiumPurchased, notifyPaused, notifyFakePhotoWarning, notifyPhotoRemoved, notifyTicketReply, sendBroadcastMessage,
+  notifyPremiumPurchased, notifyPaused, notifyFaceVerifyRequired, notifyFaceVerifyRejected, notifyFakePhotoWarning, notifyPhotoRemoved, notifyTicketReply, sendBroadcastMessage,
   notifyMessageRequest, notifyRequestAccepted, notifyLikesUnlocked,
   referralRewardText, fakePhotoWarningText, ticketReplyText,
 } from '../bot.js'
@@ -300,6 +300,32 @@ export async function notifyUserPaused(u: NotifyUser): Promise<'push' | 'bot' | 
     u,
     () => ({ type: 'account_paused', title: t.push.title.accountPaused, body: stripHtml(t.notify.paused), ...homeLink() }),
     () => notifyPaused(tg(u), localeOf(u)),
+  )
+}
+
+/** An admin requires face verification (the app shows its verify screen). Rethrows bot errors. */
+export async function notifyUserFaceVerifyRequired(u: NotifyUser): Promise<'push' | 'bot' | 'none'> {
+  const t = tFor(localeOf(u))
+  return deliverToUser(
+    u,
+    () => ({
+      type: 'face_verification_required', title: t.push.title.faceVerifyRequired,
+      body: stripHtml(t.notify.faceVerifyRequired), ...homeLink(),
+    }),
+    () => notifyFaceVerifyRequired(tg(u), localeOf(u)),
+  )
+}
+
+/** An admin rejected the face verification; the user may try again. Rethrows bot errors. */
+export async function notifyUserFaceVerifyRejected(u: NotifyUser): Promise<'push' | 'bot' | 'none'> {
+  const t = tFor(localeOf(u))
+  return deliverToUser(
+    u,
+    () => ({
+      type: 'face_verification_rejected', title: t.push.title.faceVerifyRejected,
+      body: stripHtml(t.notify.faceVerifyRejected), ...homeLink(),
+    }),
+    () => notifyFaceVerifyRejected(tg(u), localeOf(u)),
   )
 }
 

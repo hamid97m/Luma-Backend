@@ -10,6 +10,7 @@ export type PushType =
   | 'photo_warning' | 'support_reply' | 'admin_message' | 'purchase_reminder'
   | 'broadcast' | 'test' | 'message_read' | 'message_request' | 'request_accepted'
   | 'account_banned' | 'account_suspended' | 'report_thanks' | 'photo_removed'
+  | 'face_verification_required' | 'face_verification_rejected'
 
 export interface PushPayload {
   type: PushType

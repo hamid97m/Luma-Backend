@@ -4,6 +4,12 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+// No live AI calls from tests: a developer's .env may carry a real key, which
+// turned profile saves and reports into slow DeepSeek requests (timeouts).
+// Set before src loads .env (dotenv keeps an existing value); tests of the AI
+// checks stub their own key and fetch.
+process.env.DEEPSEEK_API_KEY = ''
+
 // One database per Vitest worker, cloned from the template built in global.ts.
 // Must run before any test imports src/db.ts (which reads DATABASE_URL once).
 const TEST_PG_URL = process.env.TEST_PG_URL ?? 'postgres://postgres:luma@localhost:54329'

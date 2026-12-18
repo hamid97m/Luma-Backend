@@ -8,7 +8,7 @@ import { isPremiumEnabled, isPremiumActive } from './service.js'
 // The cohort is keyed on looking_for, not gender: gender is self-declared and
 // editable, so exempting nonbinary let a free man lift every limit by
 // switching gender while still seeing women.
-export const SWIPE_LIMIT = 20
+export const SWIPE_LIMIT = 10
 export const SWIPE_WINDOW_MS = 4 * 60 * 60 * 1000
 
 const SEEKS_WOMEN = ['women', 'both', 'everyone']

@@ -54,7 +54,7 @@ describe('evaluateSwipeWindow', () => {
 
   it('starts a fresh window when the previous one expired', () => {
     const staleStart = iso(NOW - SWIPE_WINDOW_MS - 1000)
-    const w = evaluateSwipeWindow(staleStart, 20, NOW)
+    const w = evaluateSwipeWindow(staleStart, SWIPE_LIMIT, NOW)
     expect(w.blocked).toBe(false)
     expect(w.nextStartedAt).toBe(iso(NOW))
     expect(w.nextCount).toBe(1)
@@ -73,14 +73,14 @@ describe('evaluateSwipeWindow', () => {
     })
   })
 
-  it('reports remaining 0 on the 20th swipe and blocks the 21st', () => {
+  it('reports remaining 0 on the last allowed swipe and blocks the next one', () => {
     const start = iso(NOW - 60_000)
-    const twentieth = evaluateSwipeWindow(start, 19, NOW)
-    expect(twentieth.blocked).toBe(false)
-    expect(twentieth.remaining).toBe(0)
+    const last = evaluateSwipeWindow(start, SWIPE_LIMIT - 1, NOW)
+    expect(last.blocked).toBe(false)
+    expect(last.remaining).toBe(0)
 
-    const twentyFirst = evaluateSwipeWindow(start, 20, NOW)
-    expect(twentyFirst).toEqual({ blocked: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
+    const overLimit = evaluateSwipeWindow(start, SWIPE_LIMIT, NOW)
+    expect(overLimit).toEqual({ blocked: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
   })
 })
 
@@ -126,11 +126,11 @@ describe('checkAndCountSwipe', () => {
   })
 
   it('blocks at the limit inside an active window', async () => {
-    const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: 20 })
+    const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: SWIPE_LIMIT })
     vi.mocked(isPremiumEnabled).mockResolvedValue(true)
     const res = await checkAndCountSwipe(u.id, NOW)
     expect(res).toEqual({ blocked: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
-    expect((await windowOf(u.id)).swipe_window_count).toBe(20)
+    expect((await windowOf(u.id)).swipe_window_count).toBe(SWIPE_LIMIT)
   })
 
   it('is exempt (no counting) when the premium toggle is off', async () => {
@@ -194,28 +194,28 @@ describe('checkAndCountSwipe', () => {
     })
 
     it('blocks when the retry re-read shows the count now at the limit', async () => {
-      // Initial read sees count=19 (one swipe left); a concurrent writer pushes
-      // it to the limit (20) before our guarded update lands, so the retry
+      // Initial read sees count=limit-1 (one swipe left); a concurrent writer pushes
+      // it to the limit before our guarded update lands, so the retry
       // re-evaluation blocks instead of attempting a second update.
-      const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: start, swipe_window_count: 19 })
-      concurrentWriterSets(u.id, 20)
+      const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: start, swipe_window_count: SWIPE_LIMIT - 1 })
+      concurrentWriterSets(u.id, SWIPE_LIMIT)
       expect(await checkAndCountSwipe(u.id, NOW)).toEqual({ blocked: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
-      expect((await windowOf(u.id)).swipe_window_count).toBe(20)
+      expect((await windowOf(u.id)).swipe_window_count).toBe(SWIPE_LIMIT)
     })
 
-    it('two truly concurrent swipes at count 19 never both pass', async () => {
-      const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: start, swipe_window_count: 19 })
+    it('two truly concurrent swipes one below the limit never both pass', async () => {
+      const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: start, swipe_window_count: SWIPE_LIMIT - 1 })
       vi.mocked(isPremiumEnabled).mockResolvedValue(true)
       const results = await Promise.all([checkAndCountSwipe(u.id, NOW), checkAndCountSwipe(u.id, NOW)])
       expect(results.filter((r) => !r.blocked && r.swipeLimit)).toHaveLength(1)
-      expect((await windowOf(u.id)).swipe_window_count).toBe(20)
+      expect((await windowOf(u.id)).swipe_window_count).toBe(SWIPE_LIMIT)
     })
   })
 })
 
 describe('getSwipeLimitStatus', () => {
   it('reports limited with resetAt when the window is exhausted', async () => {
-    const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: 20 })
+    const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: SWIPE_LIMIT })
     vi.mocked(isPremiumEnabled).mockResolvedValue(true)
     expect(await getSwipeLimitStatus(u.id, NOW)).toEqual({ limited: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
   })

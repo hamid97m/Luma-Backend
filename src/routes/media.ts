@@ -1,9 +1,16 @@
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { FastifyInstance } from 'fastify'
-import { upload, verifyToken, resolveObjectFile, isPublicBucket, type Bucket } from '../storage.js'
+import { upload, uploadChunk, verifyToken, resolveObjectFile, isPublicBucket, type Bucket } from '../storage.js'
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024 // matches nginx client_max_body_size
+const UPLOAD_RATE_LIMIT_PER_MIN = 600
+
+/** "123" → 123; anything that is not a plain non-negative whole number → null. */
+function wholeNumber(value: string | undefined): number | null {
+  if (typeof value !== 'string' || !/^\d{1,9}$/.test(value)) return null
+  return Number(value)
+}
 
 /**
  * Local-disk storage endpoints (see storage.ts). Registered without
@@ -21,13 +28,36 @@ export async function mediaRoutes(app: FastifyInstance) {
   // turns a `:token` param route into a 404 — so match them as a wildcard.
   app.put<{ Params: { '*': string } }>(
     '/media-upload/*',
-    { bodyLimit: MAX_UPLOAD_BYTES },
+    {
+      bodyLimit: MAX_UPLOAD_BYTES,
+      // No Authorization header here, so the limit is counted per IP, and a
+      // mobile carrier puts many phones behind one IP. A photo sent in pieces
+      // is also many requests. The global per-minute limit is too low for that.
+      config: { rateLimit: { max: UPLOAD_RATE_LIMIT_PER_MIN, timeWindow: '1 minute' } },
+    },
     async (req, reply) => {
       const claim = verifyToken(req.params['*'], 'put')
       if (!claim) return reply.status(403).send({ error: 'invalid_upload_token' })
       const body = req.body
       if (!Buffer.isBuffer(body) || body.length === 0) {
         return reply.status(400).send({ error: 'empty_upload' })
+      }
+      // A piece of the file (`?offset=&total=`), see storage.uploadChunk.
+      const query = req.query as { offset?: string; total?: string }
+      if (query.offset !== undefined || query.total !== undefined) {
+        const offset = wholeNumber(query.offset)
+        const total = wholeNumber(query.total)
+        if (offset === null || total === null || total === 0 || total > MAX_UPLOAD_BYTES || offset + body.length > total) {
+          return reply.status(400).send({ error: 'invalid_chunk' })
+        }
+        try {
+          const result = await uploadChunk(claim.b, claim.p, offset, total, body)
+          if (!result.ok) return reply.status(409).send({ error: 'offset_mismatch', received: result.received })
+          return result
+        } catch (err) {
+          req.log.error({ err }, 'media chunk upload failed')
+          return reply.status(500).send({ error: 'upload_failed' })
+        }
       }
       try {
         await upload(claim.b, claim.p, body)

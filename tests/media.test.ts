@@ -170,6 +170,71 @@ describe('media routes', () => {
       expect(existsSync(publicFile(p))).toBe(false)
     })
 
+    describe('in pieces (?offset=&total=)', () => {
+      const bytes = Buffer.from(Array.from({ length: 10_000 }, (_, i) => (i * 7) % 256))
+      const piece = (url: string, offset: number, end: number, total = bytes.length) =>
+        put(`${url}?offset=${offset}&total=${total}`, bytes.subarray(offset, end), { 'content-type': 'application/octet-stream' })
+
+      it('puts the pieces together and shows the file only when it is complete', async () => {
+        const p = objectPath()
+        const url = local(storage.createSignedUploadUrl('profile-photos', p))
+
+        const first = await piece(url, 0, 4000)
+        expect(first.statusCode).toBe(200)
+        expect(first.json()).toEqual({ ok: true, received: 4000, done: false })
+        expect(existsSync(publicFile(p))).toBe(false)
+
+        expect((await piece(url, 4000, 8000)).json()).toEqual({ ok: true, received: 8000, done: false })
+        const last = await piece(url, 8000, 10_000)
+        expect(last.json()).toEqual({ ok: true, received: 10_000, done: true })
+        expect(await readFile(publicFile(p))).toEqual(bytes)
+      })
+
+      it('accepts a piece sent twice, and a smaller piece after a failed bigger one', async () => {
+        const p = objectPath()
+        const url = local(storage.createSignedUploadUrl('profile-photos', p))
+        await piece(url, 0, 4000)
+        expect((await piece(url, 0, 4000)).json()).toEqual({ ok: true, received: 4000, done: false })
+        expect((await piece(url, 2000, 3000)).json()).toEqual({ ok: true, received: 4000, done: false })
+        expect((await piece(url, 4000, 10_000)).json()).toMatchObject({ done: true })
+        // The last piece again, after the file has moved to its place.
+        const again = await piece(url, 4000, 10_000)
+        expect(again.statusCode).toBe(200)
+        expect(again.json()).toEqual({ ok: true, received: 10_000, done: true })
+        expect(await readFile(publicFile(p))).toEqual(bytes)
+      })
+
+      it('answers 409 with where to continue when a piece starts too far', async () => {
+        const p = objectPath()
+        const url = local(storage.createSignedUploadUrl('profile-photos', p))
+        const early = await piece(url, 4000, 8000)
+        expect(early.statusCode).toBe(409)
+        expect(early.json()).toEqual({ error: 'offset_mismatch', received: 0 })
+        await piece(url, 0, 4000)
+        const gap = await piece(url, 6000, 8000)
+        expect(gap.statusCode).toBe(409)
+        expect(gap.json()).toEqual({ error: 'offset_mismatch', received: 4000 })
+        expect(existsSync(publicFile(p))).toBe(false)
+      })
+
+      it('rejects bad numbers with 400', async () => {
+        const p = objectPath()
+        const url = local(storage.createSignedUploadUrl('profile-photos', p))
+        for (const q of ['offset=0', 'total=10', 'offset=-1&total=10', 'offset=a&total=10', 'offset=0&total=0',
+          'offset=0&total=5', 'offset=8&total=10', `offset=0&total=${16 * 1024 * 1024}`, 'offset=1.5&total=10']) {
+          const res = await put(`${url}?${q}`, Buffer.from('123456'), { 'content-type': 'application/octet-stream' })
+          expect(res.statusCode, q).toBe(400)
+          expect(res.json(), q).toEqual({ error: 'invalid_chunk' })
+        }
+        expect(existsSync(publicFile(p))).toBe(false)
+      })
+
+      it('still needs a valid token', async () => {
+        const res = await put('/media-upload/garbage?offset=0&total=1', Buffer.from('x'))
+        expect(res.statusCode).toBe(403)
+      })
+    })
+
     it('rejects an empty body with 400', async () => {
       const p = objectPath()
       const res = await put(local(storage.createSignedUploadUrl('profile-photos', p)), Buffer.alloc(0))

@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { constants as FS } from 'node:fs'
+import { mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 
 /**
@@ -66,6 +67,88 @@ export async function upload(bucket: Bucket, path: string, data: Uint8Array): Pr
   const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
   await writeFile(tmp, data)
   await rename(tmp, target)
+}
+
+// ── Uploads in pieces ──────────────────────────────────────────────────────
+// On some mobile networks a whole photo never arrives in one request, while
+// small requests do. So a client may send the file in pieces: each piece says
+// where it starts (`offset`) and how long the whole file is (`total`). Pieces
+// are written at their own position, so sending one twice changes nothing.
+
+const PART_TTL_MS = 3 * 60 * 60 * 1000 // upload URLs live 2h; older pieces are abandoned
+
+function partsDir(): string {
+  return join(mediaDir(), 'uploads-tmp')
+}
+
+function partFile(bucket: Bucket, path: string, total: number): string {
+  const name = createHash('sha256').update(`${bucket}/${path}`).digest('hex')
+  return join(partsDir(), `${name}.${total}.part`)
+}
+
+async function sizeOf(file: string): Promise<number | null> {
+  try {
+    return (await stat(file)).size
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw err
+  }
+}
+
+/** Remove pieces of uploads that were given up on. Best-effort. */
+async function sweepParts(nowMs = Date.now()): Promise<void> {
+  try {
+    for (const name of await readdir(partsDir())) {
+      const file = join(partsDir(), name)
+      const s = await stat(file).catch(() => null)
+      if (s && nowMs - s.mtimeMs > PART_TTL_MS) await unlink(file).catch(() => {})
+    }
+  } catch { /* nothing to sweep */ }
+}
+
+export type ChunkResult =
+  | { ok: true; received: number; done: boolean }
+  /** The piece starts past what has arrived; `received` is where to continue. */
+  | { ok: false; received: number }
+
+/**
+ * Store one piece of an upload. The caller has checked that
+ * `0 <= offset`, `data.length > 0` and `offset + data.length <= total`.
+ * When the last byte arrives the file moves to its real place in one step.
+ */
+export async function uploadChunk(bucket: Bucket, path: string, offset: number, total: number, data: Uint8Array): Promise<ChunkResult> {
+  const target = filePath(bucket, path)
+  const part = partFile(bucket, path, total)
+  const finished = async () => (await sizeOf(target)) === total
+
+  let have = await sizeOf(part)
+  if (have === null) {
+    // No pieces on disk: either nothing has arrived yet, or the upload is
+    // already complete and this is a repeat of a piece whose answer was lost.
+    if (offset > 0 && await finished()) return { ok: true, received: total, done: true }
+    have = 0
+  }
+  if (offset > have) return { ok: false, received: have }
+  if (offset === 0) void sweepParts()
+
+  await mkdir(dirname(part), { recursive: true })
+  const fh = await open(part, FS.O_RDWR | FS.O_CREAT)
+  try {
+    await fh.write(data, 0, data.length, offset)
+  } finally {
+    await fh.close()
+  }
+  const received = Math.max(have, offset + data.length)
+  if (received < total) return { ok: true, received, done: false }
+
+  await mkdir(dirname(target), { recursive: true })
+  try {
+    await rename(part, target)
+  } catch (err) {
+    // A repeat of the last piece moved it first.
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || !(await finished())) throw err
+  }
+  return { ok: true, received: total, done: true }
 }
 
 /** File contents, or null when missing. */

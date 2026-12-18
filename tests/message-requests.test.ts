@@ -289,7 +289,7 @@ describe('GET /requests', () => {
       id: a.id, body: 'hello', createdAt: expect.any(String),
       user: {
         id: ali.id, name: 'Ali', age: 28, bio: 'b', location: 'Tehran', interests: ['music'],
-        photos: [p0.url, p1.url], premium: true,
+        photos: [p0.url, p1.url], premium: true, verified: false,
       },
     })
   })

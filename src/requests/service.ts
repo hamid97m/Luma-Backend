@@ -3,6 +3,7 @@ import { ensureMatch, insertOpener } from '../matches/ensureMatch.js'
 import { seedIcebreakers } from '../icebreakers/seed.js'
 import { closeAsksOnDecision } from '../asks/service.js'
 import { isPremiumActive } from '../premium/service.js'
+import { faceVerifiedSql } from '../faceVerify/badge.js'
 import { notifyUserMessageRequest, notifyUserRequestAccepted, type NotifyUser } from '../notify/userNotify.js'
 import { publishRequest } from '../realtime/requests.js'
 import { trackMessageWork } from '../messaging/inflight.js'
@@ -104,6 +105,7 @@ export async function listReceived(userId: string) {
   const rows = await sql`
     select mr.id, mr.body, mr.created_at,
       s.id as user_id, s.name, s.age, s.bio, s.location, s.interests, s.premium_until,
+      ${faceVerifiedSql('s')} as verified,
       coalesce((select array_agg(p.url order by p.position) from user_photos p where p.user_id = s.id), '{}') as photos
     from message_requests mr
     join users s on s.id = mr.sender_id
@@ -117,6 +119,7 @@ export async function listReceived(userId: string) {
     user: {
       id: r.user_id, name: r.name, age: r.age, bio: r.bio, location: r.location,
       interests: r.interests ?? [], photos: r.photos ?? [], premium: isPremiumActive(r.premium_until ?? null),
+      verified: r.verified === true,
     },
   }))
 }

@@ -1,5 +1,6 @@
 import { sql } from '../db.js'
 import { isPremiumActive } from '../premium/service.js'
+import { faceVerifiedSql } from '../faceVerify/badge.js'
 
 export interface IncomingLiker {
   id: string
@@ -13,6 +14,8 @@ export interface IncomingLiker {
   likedAt: string
   /** Active premium only — expiry is not exposed to other users. */
   premium: boolean
+  /** Face-verified badge (faceVerify/badge.ts). */
+  verified: boolean
 }
 
 const MAX_LIKERS = 100
@@ -29,6 +32,7 @@ type LikerRow = {
   telegram_id: number
   gender: string | null
   premium_until: string | null
+  verified: boolean
   liked_at: string
 }
 
@@ -44,6 +48,7 @@ function toLiker(r: LikerRow): IncomingLiker {
     gender: r.gender ?? null,
     likedAt: r.liked_at,
     premium: isPremiumActive(r.premium_until ?? null),
+    verified: r.verified === true,
   }
 }
 
@@ -57,7 +62,7 @@ function toLiker(r: LikerRow): IncomingLiker {
 function likerQuery(userId: string, swiperId: string | null, limit: number, realOnly = false) {
   return sql<LikerRow[]>`
     select u.id, u.name, u.age, u.bio, u.location, u.interests, u.telegram_id, u.gender,
-           u.premium_until, s.created_at as liked_at
+           u.premium_until, ${faceVerifiedSql('u')} as verified, s.created_at as liked_at
     from swipes s
     join users u on u.id = s.swiper_id
     where s.swiped_id = ${userId}

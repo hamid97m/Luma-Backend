@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { buildApp, isFaceVerifyExempt } from '../src/server.js'
 import { analyzeFaces, faceEngineAvailable } from '../src/faceVerify/engine.js'
 import { evaluateSignupVerification } from '../src/faceVerify/service.js'
+import { isFaceVerified } from '../src/faceVerify/badge.js'
 import { settleMessageWork } from '../src/messaging/inflight.js'
 import { AUTH, authAs } from './helpers/auth.js'
 import { resetDb, createUser, createPhoto, insertRow, sql } from './helpers/db.js'
@@ -112,7 +113,7 @@ describe('gate', () => {
 describe('GET /face-verification/status', () => {
   it('not required', async () => {
     authAs(await createUser())
-    expect((await status()).json()).toEqual({ required: false, state: 'none', verifiedAt: null, signupStep: false, photoMismatch: false })
+    expect((await status()).json()).toEqual({ required: false, state: 'none', verifiedAt: null, verified: false, signupStep: false, photoMismatch: false })
   })
 
   it('required: none → review → rejected; attempts before the requirement are ignored', async () => {
@@ -153,8 +154,11 @@ describe('GET /face-verification/status', () => {
 })
 
 describe('POST /face-verification (required)', () => {
-  it('409 not_required for a normal finished user', async () => {
-    authAs(await createUser())
+  it('409 not_required for a finished user who is already verified', async () => {
+    const u = await createUser()
+    await createPhoto(u.id, 0)
+    await sql`update users set face_verified_at = now() where id = ${u.id}`
+    authAs(u)
     const res = await submit()
     expect(res.statusCode).toBe(409)
     expect(res.json()).toEqual({ error: 'not_required' })
@@ -468,5 +472,228 @@ describe('signup step', () => {
     const u = await createUser()
     expect(await evaluateSignupVerification(u.id)).toBeNull()
     expect(emb(0)).toHaveLength(512)
+  })
+})
+
+describe('verified badge', () => {
+  /** A finished user with one photo, verified after it was uploaded. */
+  async function verifiedUser(overrides: Record<string, unknown> = {}) {
+    const u = await createUser(overrides)
+    const p = await createPhoto(u.id, 0)
+    await sql`update users set face_verified_at = now() where id = ${u.id}`
+    return { u, p }
+  }
+  const me = async () => (await app.inject({ method: 'GET', url: '/profile/me', headers: AUTH })).json()
+
+  it('isFaceVerified: needs a pass and a photo from before it', async () => {
+    const { u, p } = await verifiedUser()
+    expect(await isFaceVerified(u.id)).toBe(true)
+    // Every photo from then replaced (a replace inserts a new row) → no badge.
+    await sql`delete from user_photos where id = ${p.id}`
+    await createPhoto(u.id, 0, { created_at: new Date(Date.now() + 60_000) })
+    expect(await isFaceVerified(u.id)).toBe(false)
+    // One old photo kept next to newer ones is enough.
+    const { u: two } = await verifiedUser()
+    await createPhoto(two.id, 1, { created_at: new Date(Date.now() + 60_000) })
+    expect(await isFaceVerified(two.id)).toBe(true)
+    // Never verified / unknown user.
+    const plain = await createUser()
+    await createPhoto(plain.id, 0)
+    expect(await isFaceVerified(plain.id)).toBe(false)
+    expect(await isFaceVerified(randomUUID())).toBe(false)
+  })
+
+  it('/profile/me, /auth/me and the status carry the own state: verified → none once the photos are replaced', async () => {
+    const { u, p } = await verifiedUser()
+    authAs(u)
+    expect((await me()).faceVerification).toBe('verified')
+    expect((await app.inject({ method: 'GET', url: '/auth/me', headers: AUTH })).json().user.faceVerification).toBe('verified')
+    expect((await status()).json()).toMatchObject({ required: false, verified: true })
+
+    await sql`delete from user_photos where id = ${p.id}`
+    await createPhoto(u.id, 0, { created_at: new Date(Date.now() + 60_000) })
+    expect((await me()).faceVerification).toBe('none')
+    expect((await status()).json()).toMatchObject({ verified: false, verifiedAt: expect.any(String) })
+  })
+
+  it("/profile/me: 'none' by default, 'review' while an attempt of any source waits for an admin", async () => {
+    const u = await createUser()
+    await createPhoto(u.id, 0)
+    authAs(u)
+    expect((await me()).faceVerification).toBe('none')
+    const r = await insertRow('face_verifications', { user_id: u.id, status: 'review', source: 'signup' })
+    expect((await me()).faceVerification).toBe('review')
+    await sql`update face_verifications set decided_at = now(), status = 'rejected' where id = ${r.id}`
+    expect((await me()).faceVerification).toBe('none')
+    await insertRow('face_verifications', { user_id: u.id, status: 'pending_photos', source: 'self' })
+    expect((await me()).faceVerification).toBe('none')
+  })
+
+  it('PUT /profile/me keeps the state in its response', async () => {
+    const { u } = await verifiedUser()
+    authAs(u)
+    const res = await app.inject({ method: 'PUT', url: '/profile/me', headers: AUTH, payload: { is_active: true } })
+    expect(res.statusCode).toBe(200)
+    expect(res.json().faceVerification).toBe('verified')
+    expect(res.json()).not.toHaveProperty('face_badge')
+  })
+
+  it('other users see `verified` on discovery, likes, matches and message requests; it drops with the photos', async () => {
+    const viewer = await createUser({ gender: 'woman', looking_for: 'men' })
+    await createPhoto(viewer.id, 0)
+    const mk = async (name: string, verified: boolean) => {
+      const u = await createUser({ name, gender: 'man', looking_for: 'women' })
+      const p = await createPhoto(u.id, 0)
+      if (verified) await sql`update users set face_verified_at = now() where id = ${u.id}`
+      return { ...u, photoId: p.id as string }
+    }
+    const dv = await mk('DiscVerified', true)
+    const dn = await mk('DiscPlain', false)
+    const mv = await mk('MatchVerified', true)
+    const mn = await mk('MatchPlain', false)
+    const rv = await mk('ReqVerified', true)
+    const rn = await mk('ReqPlain', false)
+    const lv = await mk('LikeVerified', true)
+    const ln = await mk('LikePlain', false)
+    for (const l of [lv, ln]) await insertRow('swipes', { swiper_id: l.id, swiped_id: viewer.id, direction: 'like' })
+    for (const m of [mv, mn]) await insertRow('matches', { user1_id: viewer.id, user2_id: m.id })
+    for (const r of [rv, rn]) await insertRow('message_requests', { sender_id: r.id, recipient_id: viewer.id, body: 'hi' })
+    authAs(viewer)
+
+    const read = async () => {
+      const [disc, likes, matches, requests] = await Promise.all(
+        ['/discovery', '/likes', '/matches', '/requests'].map((url) => app.inject({ method: 'GET', url, headers: AUTH })))
+      for (const r of [disc, likes, matches, requests]) expect(r.statusCode, r.body).toBe(200)
+      const flags = (list: any[]) => Object.fromEntries(list.map((x) => [x.name, x.verified]))
+      return {
+        disc: flags(disc.json().profiles),
+        likes: flags(likes.json().visible),
+        locked: likes.json().locked as any[],
+        matches: flags(matches.json().matches.map((m: any) => m.user)),
+        requests: flags(requests.json().requests.map((r: any) => r.user)),
+      }
+    }
+    let got = await read()
+    expect(got.disc).toMatchObject({ DiscVerified: true, DiscPlain: false })
+    expect(got.matches).toEqual({ MatchVerified: true, MatchPlain: false })
+    expect(got.requests).toEqual({ ReqVerified: true, ReqPlain: false })
+    // Her likes: one revealed liker at most, the rest are locked tiles without identity.
+    for (const [name, v] of Object.entries(got.likes)) expect(v).toBe(name === 'LikeVerified')
+    for (const tile of got.locked) expect(tile).not.toHaveProperty('verified')
+
+    // Every verified profile swaps its photo for a new one → no badge anywhere.
+    for (const u of [dv, mv, rv, lv]) {
+      await sql`delete from user_photos where id = ${u.photoId}`
+      await createPhoto(u.id, 0, { created_at: new Date(Date.now() + 60_000) })
+    }
+    got = await read()
+    expect(got.disc).toMatchObject({ DiscVerified: false, DiscPlain: false })
+    expect(got.matches).toEqual({ MatchVerified: false, MatchPlain: false })
+    expect(got.requests).toEqual({ ReqVerified: false, ReqPlain: false })
+    for (const v of Object.values(got.likes)) expect(v).toBe(false)
+  })
+
+  it('likes: a man sees `verified` on each visible liker', async () => {
+    const viewer = await createUser({ gender: 'man', looking_for: 'women' })
+    const { u: a } = await verifiedUser({ name: 'A', gender: 'woman', looking_for: 'men' })
+    const b = await createUser({ name: 'B', gender: 'woman', looking_for: 'men' })
+    await createPhoto(b.id, 0)
+    for (const l of [a, b]) await insertRow('swipes', { swiper_id: l.id, swiped_id: viewer.id, direction: 'like' })
+    authAs(viewer)
+    const res = await app.inject({ method: 'GET', url: '/likes', headers: AUTH })
+    const byName = Object.fromEntries(res.json().visible.map((l: any) => [l.name, l.verified]))
+    expect(byName).toEqual({ A: true, B: false })
+  })
+})
+
+describe('POST /face-verification (voluntary, source self)', () => {
+  /** A finished, unverified user with one photo and no requirement. */
+  const plainUser = () => profileWithPhoto({ face_verification_required_at: null })
+  const me = async () => (await app.inject({ method: 'GET', url: '/profile/me', headers: AUTH })).json()
+
+  it('clear match → passed: verified, never required', async () => {
+    const u = await plainUser()
+    engineReturns(...goodSelfieFaces(), [face({ deg: 5 })])
+    const res = await submit()
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toEqual({ status: 'passed' })
+    expect((await attempts(u.id))[0]).toMatchObject({ status: 'passed', source: 'self', error: null })
+    const row = await userRow(u.id)
+    expect(row.face_verified_at).toBeTruthy()
+    expect(row.face_verification_required_at).toBeNull()
+    expect((await me()).faceVerification).toBe('verified')
+    expect((await status()).json()).toMatchObject({ required: false, state: 'none', verified: true })
+    // Verified now → nothing more to do.
+    const again = await submit()
+    expect(again.statusCode).toBe(409)
+    expect(again.json()).toEqual({ error: 'not_required' })
+  })
+
+  it('weak match → review: not blocked, state review, a second submit is 409 already_in_review', async () => {
+    const u = await plainUser()
+    engineReturns(...goodSelfieFaces(), [face({ deg: 80 })])
+    expect((await submit()).json()).toEqual({ status: 'review' })
+    expect((await attempts(u.id))[0]).toMatchObject({ status: 'review', source: 'self', decided_at: null })
+    expect((await userRow(u.id)).face_verification_required_at).toBeNull()
+    expect((await app.inject({ method: 'GET', url: '/discovery', headers: AUTH })).statusCode).toBe(200)
+    expect((await me()).faceVerification).toBe('review')
+    expect((await status()).json()).toMatchObject({ required: false, state: 'none', verified: false })
+
+    const again = await submit()
+    expect(again.statusCode).toBe(409)
+    expect(again.json()).toEqual({ error: 'already_in_review' })
+    expect(await attempts(u.id)).toHaveLength(1)
+  })
+
+  it('409 already_in_review also for an undecided signup review', async () => {
+    const u = await plainUser()
+    await insertRow('face_verifications', { user_id: u.id, status: 'review', source: 'signup' })
+    expect((await submit()).json()).toEqual({ error: 'already_in_review' })
+  })
+
+  it('verified before, every photo from then replaced → can verify again', async () => {
+    const u = await plainUser()
+    await sql`update users set face_verified_at = now() - interval '1 day' where id = ${u.id}`
+    engineReturns(...goodSelfieFaces(), [face({ deg: 5 })])
+    expect((await submit()).json()).toEqual({ status: 'passed' })
+    expect((await me()).faceVerification).toBe('verified')
+  })
+
+  it('clear mismatch → photo_required: paused + photos removed; the new own photo is compared with the kept selfie', async () => {
+    const u = await plainUser()
+    engineReturns(...goodSelfieFaces(), [face({ deg: 95 })])
+    expect((await submit()).json()).toEqual({ status: 'photo_required' })
+    const [a] = await attempts(u.id)
+    expect(a).toMatchObject({ status: 'pending_photos', source: 'self', error: 'profile_mismatch', decided_at: null })
+    expect(a.ref_embedding).toHaveLength(512)
+    expect((await sql`select paused_at from users where id = ${u.id}`)[0].paused_at).toBeTruthy()
+    expect(await sql`select id from user_photos where user_id = ${u.id}`).toHaveLength(0)
+    expect((await userRow(u.id)).face_verification_required_at).toBeNull()
+    expect((await status()).json()).toMatchObject({ required: false, photoMismatch: true, verified: false })
+
+    await sql`update users set paused_at = null where id = ${u.id}`
+    const p = await createPhoto(u.id, 0)
+    await seedPhotoFile(u.id, p.id)
+    engineReturns([face({ deg: 5 })])
+    expect(await evaluateSignupVerification(u.id)).toBe('passed')
+    const row = await userRow(u.id)
+    expect(row.face_verified_at).toBeTruthy()
+    expect(row.face_verification_required_at).toBeNull()
+    expect((await attempts(u.id))[0]).toMatchObject({ status: 'passed', source: 'self' })
+    expect((await me()).faceVerification).toBe('verified')
+  })
+
+  it('engine unavailable → review (source self), not blocked', async () => {
+    const u = await plainUser()
+    vi.mocked(faceEngineAvailable).mockReturnValue(false)
+    expect((await submit()).json()).toEqual({ status: 'review' })
+    expect((await attempts(u.id))[0]).toMatchObject({ status: 'review', source: 'self', error: 'engine_unavailable' })
+    expect((await userRow(u.id)).face_verification_required_at).toBeNull()
+  })
+
+  it('an unfinished signup with the setting off is still not_required', async () => {
+    authAs(await createUser({ age: 0 }))
+    await sql`update moderation_config set face_verify_signup = false`
+    expect((await submit()).json()).toEqual({ error: 'not_required' })
   })
 })

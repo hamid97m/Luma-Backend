@@ -27,7 +27,7 @@ describe('getIncomingLikers', () => {
     expect(res.map((r) => r.id)).toEqual([a2.id, a1.id]) // created_at desc
     expect(res[0]).toEqual({
       id: a2.id, name: 'A2', age: 28, bio: null, location: 'Tehran', interests: ['Hiking', 'Music'],
-      telegramId: a2.telegram_id, gender: 'man', likedAt: '2026-08-02T00:00:00.000Z', premium: true,
+      telegramId: a2.telegram_id, gender: 'man', likedAt: '2026-08-02T00:00:00.000Z', premium: true, verified: false,
     })
     expect(res[1].gender).toBe('woman')
     expect(res[1].premium).toBe(false)
@@ -102,7 +102,7 @@ describe('getIncomingLiker', () => {
     await liker('A3', 3) // someone else's like doesn't matter
     expect(await getIncomingLiker(me.id, a2.id)).toEqual({
       id: a2.id, name: 'A2', age: 28, bio: null, location: 'Tehran', interests: ['Hiking', 'Music'],
-      telegramId: a2.telegram_id, gender: 'man', likedAt: '2026-08-02T00:00:00.000Z', premium: true,
+      telegramId: a2.telegram_id, gender: 'man', likedAt: '2026-08-02T00:00:00.000Z', premium: true, verified: false,
     })
   })
 

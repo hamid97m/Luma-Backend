@@ -7,6 +7,7 @@ import { trackMessageWork } from '../messaging/inflight.js'
 import { notifyUserFacePhotoMismatch } from '../notify/userNotify.js'
 import { pauseForPhotoReview } from '../moderation/autoPause.js'
 import { isFaceVerifySignupOn } from './config.js'
+import { faceVerifiedSql, faceInReviewSql } from './badge.js'
 import { analyzeFaces, faceEngineAvailable } from './engine.js'
 import {
   cosineSim, decide, largestFace, matchOutcome, thresholdsFromEnv, validateSelfies, yawLimitsFromEnv, POSES,
@@ -16,7 +17,7 @@ import {
 /**
  * Face verification orchestration.
  *
- * Two entry points share one endpoint (POST /face-verification):
+ * Three entry points share one endpoint (POST /face-verification):
  *  - admin-required (`face_verification_required_at` set): selfies compared with
  *    the current profile photos right away → passed / review / rejected (a
  *    clear mismatch; the user retries); blocks until done.
@@ -26,6 +27,11 @@ import {
  *    confirmed (scheduleFaceEvaluation). Never blocks signup. An unclear
  *    result lands in the admin queue; a clear mismatch is rejected on the spot,
  *    exactly as an admin's reject would (the user becomes required).
+ *  - voluntary (source 'self'): a finished user who isn't verified (see
+ *    badge.ts) takes the check to get the "verified" badge. Same comparison as
+ *    the admin-required flow (passed / review / clear mismatch → own photo
+ *    required), but it never blocks: no requirement is set, a review just
+ *    waits in the admin queue (an admin's reject then starts the requirement).
  *
  * Selfies are re-encoded in memory and, for a stored attempt, written to the
  * private 'face-verification' bucket; the daily cleanup deletes them (and the
@@ -43,6 +49,8 @@ export interface VerificationStatus {
   required: boolean
   state: VerificationState
   verifiedAt: string | null
+  /** Shows the "verified" badge (badge.ts): verified and a photo from then is still up. */
+  verified: boolean
   /** Onboarding should show the selfie step (setting on, signup not finished,
    *  no passed / approved / pending / review attempt yet). */
   signupStep: boolean
@@ -55,6 +63,10 @@ export interface VerificationStatus {
 interface Context {
   requiredAt: Date | null
   verifiedAt: Date | null
+  /** The badge rule (badge.ts). */
+  verified: boolean
+  /** An undecided attempt of any source is waiting for an admin. */
+  inReview: boolean
   setupComplete: boolean
   /** Latest attempt status within the current requirement (see below). */
   requiredLatest: string | null
@@ -73,9 +85,10 @@ async function loadContext(userId: string): Promise<Context | null> {
   const [row] = await sql<{
     required_at: Date | null; verified_at: Date | null; age: number
     required_latest: string | null; signup_done: boolean; signup_pending: boolean
-    photo_mismatch: boolean | null
+    photo_mismatch: boolean | null; verified: boolean; in_review: boolean
   }[]>`
     select u.face_verification_required_at as required_at, u.face_verified_at as verified_at, u.age,
+           ${faceVerifiedSql('u')} as verified, ${faceInReviewSql('u')} as in_review,
            (select f.status from face_verifications f
              where f.user_id = u.id
                and (f.created_at >= u.face_verification_required_at or f.decided_at >= u.face_verification_required_at)
@@ -91,6 +104,8 @@ async function loadContext(userId: string): Promise<Context | null> {
   return {
     requiredAt: row.required_at,
     verifiedAt: row.verified_at,
+    verified: row.verified === true,
+    inReview: row.in_review === true,
     setupComplete: row.age > 0,
     requiredLatest: row.required_latest,
     signupDone: row.signup_done,
@@ -118,6 +133,7 @@ export async function getVerificationStatus(userId: string): Promise<Verificatio
     required,
     state,
     verifiedAt: c.verifiedAt ? new Date(c.verifiedAt).toISOString() : null,
+    verified: c.verified,
     signupStep: signupAllowed(c) && !c.signupDone,
     photoMismatch: c.photoMismatch,
   }
@@ -180,9 +196,11 @@ async function profileEmbeddings(userId: string): Promise<Float32Array[]> {
   return out
 }
 
+export type FaceSource = 'admin' | 'signup' | 'self'
+
 interface AttemptFields {
   status: 'passed' | 'review' | 'pending_photos'
-  source: 'admin' | 'signup'
+  source: FaceSource
   profile_match?: number | null
   self_consistency?: number | null
   yaw_front?: number | null
@@ -258,12 +276,16 @@ async function recordAttempt(
 export async function submitFaceVerification(userId: string, body: unknown): Promise<SubmitResult> {
   const c = await loadContext(userId)
   if (!c) return { httpStatus: 404, body: { error: 'user_not_found' } }
-  let source: 'admin' | 'signup'
+  let source: FaceSource
   if (c.requiredAt != null) {
     if (c.requiredLatest === 'review') return { httpStatus: 409, body: { error: 'already_in_review' } }
     source = 'admin'
   } else if (signupAllowed(c) && (!c.signupDone || c.signupPending)) {
     source = 'signup'
+  } else if (c.setupComplete && !c.verified) {
+    // Voluntary: wants the badge. One attempt in the admin queue at a time.
+    if (c.inReview) return { httpStatus: 409, body: { error: 'already_in_review' } }
+    source = 'self'
   } else {
     return { httpStatus: 409, body: { error: 'not_required' } }
   }
@@ -279,7 +301,7 @@ export async function submitFaceVerification(userId: string, body: unknown): Pro
     images[pose] = img
   }
 
-  // Engine trouble: admin flow → review now; signup → captured, reviewed once photos exist.
+  // Engine trouble: admin / voluntary flow → review now; signup → captured, reviewed once photos exist.
   const engineFallback = async (error: 'engine_unavailable' | 'engine_error', extra: Partial<AttemptFields> = {}): Promise<SubmitResult> => {
     if (source === 'signup') {
       await recordAttempt(userId, images, { status: 'pending_photos', source, error, ...extra })
@@ -362,7 +384,7 @@ export async function submitFaceVerification(userId: string, body: unknown): Pro
 const RETRYABLE_REVIEW_ERRORS = new Set([null, 'no_profile_face'])
 
 type EvalRow = {
-  id: string; status: string; source: 'admin' | 'signup'; error: string | null; self_consistency: number | null
+  id: string; status: string; source: FaceSource; error: string | null; self_consistency: number | null
   ref_embedding: number[] | null; decided_at: Date | null
 }
 

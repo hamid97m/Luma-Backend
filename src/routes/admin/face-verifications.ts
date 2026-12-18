@@ -1,7 +1,7 @@
 import { FastifyInstance } from 'fastify'
 import { sql, isUuid } from '../../db.js'
 import * as storage from '../../storage.js'
-import { FACE_BUCKET } from '../../faceVerify/service.js'
+import { FACE_BUCKET, type FaceSource } from '../../faceVerify/service.js'
 import { notifyUserFaceVerifyRequired, notifyUserFaceVerifyRejected } from '../../notify/userNotify.js'
 import type { Locale } from '../../i18n/index.js'
 
@@ -9,7 +9,7 @@ const SIGNED_URL_TTL_S = 3600
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100
 const STATUSES = ['review', 'passed', 'approved', 'rejected', 'pending_photos', 'all'] as const
-const SOURCES = ['admin', 'signup'] as const
+const SOURCES = ['admin', 'signup', 'self'] as const
 
 /** Short-lived read URL for a stored selfie; null once deleted (or unsafe path). */
 function selfieUrl(path: string | null, deletedAt: unknown): string | null {
@@ -27,7 +27,7 @@ export function toFaceVerificationItem(r: any) {
     id: r.id as string,
     userId: r.user_id as string,
     status: r.status as 'passed' | 'review' | 'approved' | 'rejected' | 'pending_photos',
-    source: r.source as 'admin' | 'signup',
+    source: r.source as FaceSource,
     profileMatch: (r.profile_match ?? null) as number | null,
     selfConsistency: (r.self_consistency ?? null) as number | null,
     yawFront: (r.yaw_front ?? null) as number | null,
@@ -101,7 +101,7 @@ export async function adminFaceVerificationRoutes(app: FastifyInstance) {
   })
 
   // Queue. ?status=review (default)|passed|approved|rejected|pending_photos|all
-  //        &source=admin|signup (optional) &limit=20 &offset=0
+  //        &source=admin|signup|self (optional) &limit=20 &offset=0
   app.get('/face-verifications', async (req, reply) => {
     const q = req.query as Record<string, string | undefined>
     const status = (q.status ?? 'review') as (typeof STATUSES)[number]
@@ -178,7 +178,7 @@ export async function adminFaceVerificationRoutes(app: FastifyInstance) {
     }
   })
 
-  // Reject a review item: the user is (or, for a signup attempt, becomes)
+  // Reject a review item: the user is (or, for a signup / voluntary attempt, becomes)
   // required, sees "not accepted, try again" and gets a DM / push.
   app.post('/face-verifications/:id/reject', async (req, reply) => {
     const { id } = req.params as { id: string }
@@ -193,10 +193,10 @@ export async function adminFaceVerificationRoutes(app: FastifyInstance) {
         await tx`
           update face_verifications set status = 'rejected', decided_by = ${req.adminId ?? null}, decided_at = now()
           where id = ${id}`
-        // A signup attempt never blocked the user; rejecting it starts the
+        // A signup or voluntary attempt never blocked the user; rejecting it starts the
         // normal blocking re-verification (same now() as decided_at, so the
         // status screen shows "not accepted, try again").
-        if (row.source === 'signup') {
+        if (row.source !== 'admin') {
           await tx`
             update users set face_verification_required_at = coalesce(face_verification_required_at, now())
             where id = ${row.user_id}`

@@ -136,6 +136,7 @@ export async function likesRoutes(app: FastifyInstance) {
       photos: photosByUser.get(l.id) ?? [],
       likedAt: l.likedAt,
       premium: l.premium === true,
+      verified: l.verified === true,
     }))
 
     // Locked likers: ONLY the first photo (for a blurred tile). No identity.

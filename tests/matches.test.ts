@@ -62,7 +62,7 @@ describe('GET /matches', () => {
     expect(row.user).toEqual({
       id: sara.id, name: 'Sara', age: 24, bio: 'Coffee person',
       icebreakerPrompt: 'My perfect Sunday', icebreakerAnswer: 'Hiking then pancakes',
-      photos: ['https://img/0', 'https://img/1'], premium: false, online: false,
+      photos: ['https://img/0', 'https://img/1'], premium: false, verified: false, online: false,
     })
     expect(row.lastMessage).toEqual({
       id: last.id, body: 'hey there', createdAt: '2026-01-02T00:00:00.000Z', senderId: sara.id, type: 'text', readAt: null,

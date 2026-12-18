@@ -5,7 +5,7 @@ import { getVerificationStatus, submitFaceVerification } from '../faceVerify/ser
 const BODY_LIMIT = 8 * 1024 * 1024
 
 export async function faceVerificationRoutes(app: FastifyInstance) {
-  // { required, state: 'none' | 'review' | 'rejected', verifiedAt }
+  // { required, state: 'none' | 'review' | 'rejected', verifiedAt, verified, signupStep, photoMismatch }
   app.get('/face-verification/status', async (req, reply) => {
     if (!req.userId) return reply.status(401).send({ error: 'unauthorized' })
     try {

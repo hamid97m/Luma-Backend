@@ -115,6 +115,9 @@ describe('admin face verification', () => {
       expect(all.json().total).toBe(2)
       const signup = await app.inject({ method: 'GET', url: '/admin/face-verifications?status=all&source=signup', headers })
       expect(signup.json().items.map((i: any) => i.status)).toEqual(['pending_photos'])
+      await insertRow('face_verifications', { user_id: u.id, status: 'review', source: 'self' })
+      const self = await app.inject({ method: 'GET', url: '/admin/face-verifications?status=all&source=self', headers })
+      expect(self.json().items.map((i: any) => [i.status, i.source])).toEqual([['review', 'self']])
       const pending = await app.inject({ method: 'GET', url: '/admin/face-verifications?status=pending_photos', headers })
       expect(pending.json().total).toBe(1)
 
@@ -172,6 +175,24 @@ describe('admin face verification', () => {
       expect((await userRow(u.id)).face_verification_required_at).toBeTruthy()
       expect(notifyFaceVerifyRejected).toHaveBeenCalledWith(300, null)
       expect(await getVerificationStatus(u.id)).toMatchObject({ required: true, state: 'rejected' })
+    })
+
+    it('reject (self source): the voluntary check becomes a blocking requirement, with the DM', async () => {
+      const u = await createUser({ telegram_id: 350, allows_write_to_pm: true })
+      const r = await insertRow('face_verifications', { user_id: u.id, status: 'review', source: 'self' })
+      const res = await app.inject({ method: 'POST', url: `/admin/face-verifications/${r.id}/reject`, headers })
+      expect(res.json()).toEqual({ ok: true })
+      expect((await userRow(u.id)).face_verification_required_at).toBeTruthy()
+      expect(notifyFaceVerifyRejected).toHaveBeenCalledWith(350, null)
+      expect(await getVerificationStatus(u.id)).toMatchObject({ required: true, state: 'rejected', verified: false })
+    })
+
+    it('approve (self source): verified, still not required', async () => {
+      const u = await createUser()
+      await createPhoto(u.id, 0)
+      const r = await insertRow('face_verifications', { user_id: u.id, status: 'review', source: 'self' })
+      await app.inject({ method: 'POST', url: `/admin/face-verifications/${r.id}/approve`, headers })
+      expect(await getVerificationStatus(u.id)).toMatchObject({ required: false, verified: true })
     })
 
     it('reject of an admin review whose requirement was cancelled: no DM', async () => {

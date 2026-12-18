@@ -76,6 +76,7 @@ describe('GET /discovery', () => {
       messageRequest: true,
       canDirectChat: true,
       premium: true,
+      verified: false,
       photos: ['https://img1.jpg', 'https://img2.jpg'],
     }])
   })

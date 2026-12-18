@@ -10,6 +10,7 @@ import { checkProfileTexts, isTextField, TEXT_FIELDS, type TextField } from '../
 import { markActiveIfSignupComplete } from '../users/accountStatus.js'
 import { recordDeletionReason } from '../users/deletionReasons.js'
 import { onAccountDeleted } from '../asks/service.js'
+import { faceBadgeStateSql, type FaceVerificationBadge } from '../faceVerify/badge.js'
 
 type Photo = { id: string; url: string; position: number }
 
@@ -32,7 +33,7 @@ export async function getProfileWithPhotos(userId: string) {
     ;[user] = await sql`
       select id, name, age, gender, looking_for, bio, interests, location, icebreaker_prompt,
              icebreaker_answer, is_active, paused_at, locale, account_status, phone,
-             face_verification_required_at
+             face_verification_required_at, ${faceBadgeStateSql('users')} as face_badge
       from users where id = ${userId}`
   } catch {
     return null
@@ -45,10 +46,13 @@ export async function getProfileWithPhotos(userId: string) {
 
   const setupComplete = user.age > 0
 
-  const { face_verification_required_at: faceRequiredAt, ...rest } = user
+  const { face_verification_required_at: faceRequiredAt, face_badge: faceBadge, ...rest } = user
   return {
     ...rest, photos, setupComplete, paused: Boolean(user.paused_at),
     faceVerificationRequired: faceRequiredAt != null,
+    // Own badge state: 'verified' (badge shown), 'review' (waiting for an
+    // admin) or 'none' (the client offers "verify now").
+    faceVerification: (faceBadge ?? 'none') as FaceVerificationBadge,
   }
 }
 
@@ -175,7 +179,8 @@ export async function profileRoutes(app: FastifyInstance) {
         update users set ${sql({ ...updates, last_active: new Date().toISOString() })}
         where id = ${req.userId}
         returning id, name, age, gender, looking_for, bio, interests, location, icebreaker_prompt,
-                  icebreaker_answer, is_active, locale, account_status`
+                  icebreaker_answer, is_active, locale, account_status,
+                  ${faceBadgeStateSql('users')} as face_badge`
     } catch (err) {
       // e.g. an invalid enum value for gender/looking_for, or a null interests.
       req.log.warn({ err }, 'profile update failed')
@@ -194,10 +199,12 @@ export async function profileRoutes(app: FastifyInstance) {
     await markActiveIfSignupComplete(req.userId, user, photos.length)
     await maybeQualifyReferral(req.userId)
 
+    const { face_badge: faceBadge, ...saved } = user
     return {
-      ...user,
+      ...saved,
       photos,
       setupComplete: user.age > 0,
+      faceVerification: (faceBadge ?? 'none') as FaceVerificationBadge,
     }
   })
 

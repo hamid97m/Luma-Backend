@@ -7,6 +7,7 @@ import { isPremiumActive } from '../premium/service.js'
 import { hiddenIncomingLikerIds } from '../likes/reveal.js'
 import { effectiveLocale } from '../i18n/index.js'
 import { openAsksForCandidates } from '../asks/service.js'
+import { faceVerifiedSql } from '../faceVerify/badge.js'
 
 const BATCH_SIZE = 10
 const MAX_LIKER_SLOTS = 4
@@ -41,6 +42,7 @@ type Candidate = {
   geo_country: string | null
   locale: string | null
   premium_until: string | null
+  verified: boolean
   user_photos: Array<{ id: string; url: string; position: number }>
 }
 
@@ -142,7 +144,8 @@ export async function discoveryRoutes(app: FastifyInstance) {
         with pool as (
           select u.id, u.name, u.age, u.bio, u.telegram_id, u.interests, u.location,
                  u.geo_city, u.geo_country, u.locale, u.premium_until, u.last_active, u.is_seed,
-                 u.gender = 'woman' as is_woman
+                 u.gender = 'woman' as is_woman,
+                 ${faceVerifiedSql('u')} as verified
           from users u
           where u.is_active = true
             and u.account_status = 'active'
@@ -226,11 +229,11 @@ export async function discoveryRoutes(app: FastifyInstance) {
           union all select 'language', null, * from language
           union all select 'rest', null, * from rest
           union all select 'seed', seed_rank, id, name, age, bio, telegram_id, interests, location,
-                           geo_city, geo_country, locale, premium_until, last_active, is_seed, is_woman
+                           geo_city, geo_country, locale, premium_until, last_active, is_seed, is_woman, verified
                     from seeds
         )
         select t.tier, t.seed_rank, t.id, t.name, t.age, t.bio, t.telegram_id, t.interests,
-               t.location, t.geo_city, t.geo_country, t.locale, t.premium_until, t.is_woman, t.is_seed,
+               t.location, t.geo_city, t.geo_country, t.locale, t.premium_until, t.is_woman, t.is_seed, t.verified,
                coalesce((
                  select json_agg(json_build_object('id', ph.id, 'url', ph.url, 'position', ph.position))
                  from user_photos ph where ph.user_id = t.id
@@ -289,6 +292,8 @@ export async function discoveryRoutes(app: FastifyInstance) {
       location: p.location ?? null,
       // Boolean only — the expiry timestamp stays server-side.
       premium: isPremiumActive(p.premium_until ?? null),
+      // Face-verified badge (faceVerify/badge.ts).
+      verified: p.verified === true,
       // "همین نزدیکی" badge only when both resolve to the same normalized city.
       nearby: isSameCity(viewer, p),
       // A direct chat needs an opener (it becomes a message request).

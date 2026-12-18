@@ -40,7 +40,7 @@ describe('GET /profile/me', () => {
     expect(res.json()).toEqual({
       id: me.id, name: 'Ali', age: 25, gender: 'man', looking_for: 'women', bio: null,
       interests: [], location: 'Tehran', icebreaker_prompt: null, icebreaker_answer: null, phone: null,
-      is_active: true, paused_at: null, locale: null, account_status: 'active',
+      is_active: true, paused_at: null, locale: null, account_status: 'active', faceVerification: 'none',
       photos: [
         { id: p0.id, url: 'https://img/0', position: 0 },
         { id: p1.id, url: 'https://img/1', position: 1 },

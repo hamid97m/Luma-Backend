@@ -3,6 +3,7 @@ import { sql } from '../db.js'
 import { chatGateContext, matchPremiumRequired } from '../premium/chatLimit.js'
 import { isPremiumActive } from '../premium/service.js'
 import { chatHub } from '../realtime/hub.js'
+import { faceVerifiedSql } from '../faceVerify/badge.js'
 
 interface MatchListRow {
   id: string
@@ -14,6 +15,7 @@ interface MatchListRow {
   icebreaker_prompt: string | null
   icebreaker_answer: string | null
   premium_until: string | null
+  verified: boolean
   photos: string[]
   lm_id: string | null
   lm_body: string | null
@@ -40,6 +42,7 @@ export async function matchesRoutes(app: FastifyInstance) {
           m.id, m.created_at,
           o.id as other_id, o.name, o.age, o.bio,
           o.icebreaker_prompt, o.icebreaker_answer, o.premium_until,
+          ${faceVerifiedSql('o')} as verified,
           coalesce(
             (select array_agg(p.url order by p.position) from user_photos p where p.user_id = o.id),
             '{}'
@@ -87,6 +90,7 @@ export async function matchesRoutes(app: FastifyInstance) {
         icebreakerAnswer: row.icebreaker_answer ?? null,
         photos: row.photos ?? [],
         premium: isPremiumActive(row.premium_until ?? null),
+        verified: row.verified === true,
         // Has the app open right now (or closed it < 30 s ago); live changes
         // arrive as `presence` events on GET /events.
         online: chatHub.isOnline(row.other_id),

@@ -40,7 +40,7 @@ export const en = {
     messageRequest: (name: string) => `📩 ${name} sent you a message request`,
     requestAccepted: (name: string) => `${name} accepted your message request 🎉 You can chat now`,
     paused: 'We reviewed your profile photo and it looks fake or has a problem, so your profile is temporarily hidden. Please upload a real, standard photo of yourself in Luma to be visible again ✨',
-    photoRemoved: 'One of your profile photos did not follow Luma\'s rules and was removed. Please only add real photos of yourself — no group photos, celebrity or internet photos, phone numbers, IDs or ads 🙏',
+    photoRemoved: 'One of your profile photos did not follow Luma\'s rules and was removed. Please only add real photos of yourself — no photos where it is unclear which person is you, no celebrity or internet photos, phone numbers, IDs or ads 🙏',
     fakePhotoWarningWoman:
       'Your profile photo was reported as fake. You are beautiful, and there is no need for someone else\'s photo. People you know will not see you here. Upload a real photo of yourself.',
     fakePhotoWarningMan:

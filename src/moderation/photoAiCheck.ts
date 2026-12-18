@@ -58,15 +58,15 @@ const inFlight = new Map<string, Promise<PhotoVerdict>>()
 const SYSTEM_PROMPT = `You review a profile photo of a user on a dating app. Other users see these photos, so they must show the real user.
 Reply with a JSON object only, exactly: {"approved": boolean, "reason": string | null, "apparent_gender": "man" | "woman" | "unclear"}
 Reject (approved false) only when the photo clearly breaks one of these rules, with reason set to the rule's code:
-- "no_face": no clearly visible human face — back of the head, too far away, face hidden by a mask, emoji or sticker, or too dark or blurry to see the face.
+- "no_face": the photo does not show one complete, clearly visible human face — back of the head, too far away, face hidden by a mask, emoji or sticker, more than half of the face cut off by the edge of the photo or covered by a hand, phone or hair, or too dark or blurry to see the face.
 - "not_real_person": not a real photo of a person — cartoon, drawing, anime, AI-generated art, logo, meme, landscape, object, animal or a screenshot.
-- "multiple_people": two or more people are clearly shown — a group, couple or friends photo, or the user with a child — so it is not clear which one is the user. Only the user may be in the photo. People far in the background, blurred passers-by, a poster or a mirror reflection of the same person do not count.
+- "multiple_people": two or more faces are clearly shown with similar size and prominence — a group, couple or friends photo — so it is not possible to tell which person is the user. Count faces, not bodies: other people are fine when it is still obvious who the main person is — people whose face is hidden, turned away, cropped out or blurred, bodies, arms or hands of others, a child or a clearly smaller, off-centre or background person next to one dominant face, passers-by, a poster or a mirror reflection of the same person.
 - "celebrity_or_stock": not the user's own photo — a recognizable celebrity, actor, singer, athlete, influencer or other public figure, or an image taken from the internet: a professional stock, model, fashion, magazine or advertising shot, a studio photoshoot with professional lighting and retouching, a movie or TV still, a wallpaper or Pinterest-style aesthetic picture, or any photo carrying a watermark, stock-site logo, photographer credit or another account's username.
 - "nudity": nudity or sexual content. Swimwear at a beach or pool and gym clothes are fine; exposed genitals or nipples, underwear-only shots or sexual poses are not.
 - "contact_or_ad": a visible phone number, social-media handle or ID, URL, QR code, or advertising text.
 Sunglasses, hats, filters, selfies and casual or low-quality photos are fine: an ordinary phone selfie or snapshot of a non-famous person is the user's own photo. If you are unsure, approve.
 When approved, reason is null.
-"apparent_gender" is your best guess of the gender of the person in the photo; it is only a note for human moderators and must never change "approved" or "reason". Use "unclear" when you are not confident, the face is not visible, there are several people, the person looks like a child, or there is no person.`
+"apparent_gender" is your best guess of the gender of the main person in the photo; it is only a note for human moderators and must never change "approved" or "reason". Use "unclear" when you are not confident, the face is not visible, it is not clear which person is the main one, the person looks like a child, or there is no person.`
 
 /**
  * Validates the model's JSON reply. Throws on non-JSON or a missing verdict

@@ -4,10 +4,11 @@ import sharp from 'sharp'
 import { sql } from '../db.js'
 import * as storage from '../storage.js'
 import { trackMessageWork } from '../messaging/inflight.js'
+import { notifyUserFaceVerifyRejected, type NotifyUser } from '../notify/userNotify.js'
 import { isFaceVerifySignupOn } from './config.js'
 import { analyzeFaces, faceEngineAvailable } from './engine.js'
 import {
-  cosineSim, decide, largestFace, thresholdsFromEnv, validateSelfies, yawLimitsFromEnv, POSES,
+  cosineSim, decide, largestFace, matchOutcome, thresholdsFromEnv, validateSelfies, yawLimitsFromEnv, POSES,
   type Pose, type Selfies, type FaceCheckCode,
 } from './decide.js'
 
@@ -16,12 +17,14 @@ import {
  *
  * Two entry points share one endpoint (POST /face-verification):
  *  - admin-required (`face_verification_required_at` set): selfies compared with
- *    the current profile photos right away → passed / review; blocks until done.
+ *    the current profile photos right away → passed / review / rejected (a
+ *    clear mismatch; the user retries); blocks until done.
  *  - signup step (moderation_config.face_verify_signup, user not setupComplete):
  *    taken BEFORE any profile photo exists, so the front selfie's embedding is
  *    kept as the reference (status pending_photos) and compared once photos are
- *    confirmed (scheduleFaceEvaluation). Never blocks signup: a mismatch only
- *    lands in the admin queue.
+ *    confirmed (scheduleFaceEvaluation). Never blocks signup. An unclear
+ *    result lands in the admin queue; a clear mismatch is rejected on the spot,
+ *    exactly as an admin's reject would (the user becomes required).
  *
  * Selfies are re-encoded in memory and, for a stored attempt, written to the
  * private 'face-verification' bucket; the daily cleanup deletes them (and the
@@ -108,7 +111,7 @@ export async function getVerificationStatus(userId: string): Promise<Verificatio
 }
 
 export type SubmitResult =
-  | { httpStatus: 200; body: { status: 'passed' | 'review' | 'captured' } }
+  | { httpStatus: 200; body: { status: 'passed' | 'review' | 'captured' | 'rejected' } }
   | { httpStatus: 400; body: { error: 'invalid_image'; pose: Pose } }
   | { httpStatus: 413; body: { error: 'image_too_large'; pose: Pose } }
   | { httpStatus: 409; body: { error: 'not_required' | 'already_in_review' } }
@@ -165,7 +168,7 @@ async function profileEmbeddings(userId: string): Promise<Float32Array[]> {
 }
 
 interface AttemptFields {
-  status: 'passed' | 'review' | 'pending_photos'
+  status: 'passed' | 'review' | 'pending_photos' | 'rejected'
   source: 'admin' | 'signup'
   profile_match?: number | null
   self_consistency?: number | null
@@ -214,6 +217,8 @@ async function recordAttempt(
       }
       await tx`insert into face_verifications ${tx({
         id, user_id: userId, ...rest,
+        // An automatic reject is decided on the spot (no admin: decided_by stays null).
+        ...(fields.status === 'rejected' ? { decided_at: new Date() } : {}),
         front_path: paths.front ?? null, left_path: paths.left ?? null, right_path: paths.right ?? null,
       })}`
       if (ref_embedding) {
@@ -345,11 +350,13 @@ type EvalRow = {
  * Compare the user's latest signup selfie with their current profile photos.
  * Runs for a `pending_photos` attempt, and re-runs for an undecided signup
  * `review` whose cause a new photo could fix (weak match / no face found).
- * passed → face_verified_at = now(); otherwise review (never blocks the user).
+ * passed → face_verified_at = now(). A clear mismatch → rejected: the user
+ * becomes required (blocked until a new check passes) and is told, as with an
+ * admin's reject. Anything else → review (never blocks the user).
  * Returns the new status, or null when there was nothing to evaluate.
  * Engine failures throw for re-evaluations; a pending attempt goes to review.
  */
-export async function evaluateSignupVerification(userId: string): Promise<'passed' | 'review' | null> {
+export async function evaluateSignupVerification(userId: string): Promise<'passed' | 'review' | 'rejected' | null> {
   const [row] = await sql<EvalRow[]>`
     select id, status, error, self_consistency, ref_embedding, decided_at
     from face_verifications
@@ -360,17 +367,32 @@ export async function evaluateSignupVerification(userId: string): Promise<'passe
   const retryReview = row.status === 'review' && RETRYABLE_REVIEW_ERRORS.has(row.error) && row.ref_embedding != null
   if (!pending && !retryReview) return null
 
-  const setResult = async (status: 'passed' | 'review', profileMatch: number | null, error: string | null) => {
+  const setResult = async (status: 'passed' | 'review' | 'rejected', profileMatch: number | null, error: string | null) => {
     const updated = await sql.begin(async (tx) => {
       const rows = await tx`
-        update face_verifications set status = ${status}, profile_match = ${profileMatch}, error = ${error}
+        update face_verifications set status = ${status}, profile_match = ${profileMatch}, error = ${error},
+               decided_at = ${status === 'rejected' ? tx`now()` : null}
         where id = ${row.id} and status = ${row.status} and decided_at is null
         returning id`
       if (rows.length && status === 'passed') {
         await tx`update users set face_verified_at = now() where id = ${userId}`
       }
+      // Same now() as decided_at, so the status screen shows "not accepted, try again".
+      if (rows.length && status === 'rejected') {
+        await tx`
+          update users set face_verification_required_at = coalesce(face_verification_required_at, now())
+          where id = ${userId}`
+      }
       return rows.length > 0
     })
+    if (updated && status === 'rejected') {
+      const [user] = await sql<NotifyUser[]>`
+        select id, telegram_id, allows_write_to_pm, locale from users where id = ${userId}`
+      if (user) {
+        trackMessageWork(notifyUserFaceVerifyRejected(user).catch((err) =>
+          console.error('[faceVerify] reject notice failed:', (err as Error)?.message ?? err)))
+      }
+    }
     return updated ? status : null
   }
 
@@ -391,9 +413,11 @@ export async function evaluateSignupVerification(userId: string): Promise<'passe
 
   const ref = Float32Array.from(row.ref_embedding)
   const profileMatch = Math.max(...profiles.map((e) => cosineSim(ref, e)))
-  const { matchPass, selfMin } = thresholdsFromEnv()
-  const selfOk = row.error !== 'self_inconsistent' && (row.self_consistency == null || row.self_consistency >= selfMin)
-  if (profileMatch >= matchPass && selfOk) return setResult('passed', profileMatch, null)
+  const thresholds = thresholdsFromEnv()
+  const selfOk = row.error !== 'self_inconsistent' && (row.self_consistency == null || row.self_consistency >= thresholds.selfMin)
+  const outcome = matchOutcome(profileMatch, selfOk, thresholds)
+  if (outcome === 'passed') return setResult('passed', profileMatch, null)
+  if (outcome === 'rejected') return setResult('rejected', profileMatch, 'profile_mismatch')
   return setResult('review', profileMatch, row.error === 'self_inconsistent' ? 'self_inconsistent' : null)
 }
 

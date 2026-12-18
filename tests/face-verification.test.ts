@@ -216,6 +216,27 @@ describe('POST /face-verification (required)', () => {
     expect((await status()).json()).toMatchObject({ state: 'review' })
   })
 
+  it('clear mismatch → rejected on the spot; the user stays blocked and may try again', async () => {
+    const u = await profileWithPhoto()
+    engineReturns(...goodSelfieFaces(), [face({ deg: 95 })])
+    const res = await submit()
+    expect(res.json()).toEqual({ status: 'rejected' })
+    const [a] = await attempts(u.id)
+    expect(a).toMatchObject({ status: 'rejected', error: 'profile_mismatch', decided_by: null })
+    expect(a.decided_at).toBeTruthy()
+    expect((await userRow(u.id)).face_verification_required_at).toBeTruthy()
+    expect((await status()).json()).toMatchObject({ required: true, state: 'rejected' })
+    // Not stuck in "already in review": a new attempt is accepted.
+    engineReturns(...goodSelfieFaces(), [face({ deg: 5 })])
+    expect((await submit()).json()).toEqual({ status: 'passed' })
+  })
+
+  it('a mismatch from inconsistent selfies proves nothing → review', async () => {
+    await profileWithPhoto()
+    engineReturns(...goodSelfieFaces({ front: 0, left: 20, right: 85 }), [face({ deg: 95 })])
+    expect((await submit()).json()).toEqual({ status: 'review' })
+  })
+
   it('engine unavailable → review with engine_unavailable (no analysis)', async () => {
     const u = await profileWithPhoto()
     vi.mocked(faceEngineAvailable).mockReturnValue(false)
@@ -340,6 +361,28 @@ describe('signup step', () => {
       expect((await userRow(u.id)).face_verification_required_at).toBeNull()
       await addPhoto(u.id, 1)
       engineReturns([face({ deg: 80 })], [face({ deg: 5 })])
+      expect(await evaluateSignupVerification(u.id)).toBe('passed')
+    })
+
+    it('clear mismatch → rejected: the user becomes required and sees "not accepted"', async () => {
+      const u = await captured()
+      await addPhoto(u.id, 0)
+      engineReturns([face({ deg: 95 })])
+      expect(await evaluateSignupVerification(u.id)).toBe('rejected')
+      const [a] = await attempts(u.id)
+      expect(a).toMatchObject({ status: 'rejected', error: 'profile_mismatch', decided_by: null })
+      expect(a.decided_at).toBeTruthy()
+      expect((await userRow(u.id)).face_verification_required_at).toBeTruthy()
+      expect((await status()).json()).toMatchObject({ required: true, state: 'rejected' })
+      // Decided: a later photo doesn't reopen it.
+      expect(await evaluateSignupVerification(u.id)).toBeNull()
+    })
+
+    it('one matching photo among mismatching ones is enough', async () => {
+      const u = await captured()
+      await addPhoto(u.id, 0)
+      await addPhoto(u.id, 1)
+      engineReturns([face({ deg: 95 })], [face({ deg: 5 })])
       expect(await evaluateSignupVerification(u.id)).toBe('passed')
     })
 

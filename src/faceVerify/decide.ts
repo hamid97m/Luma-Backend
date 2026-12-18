@@ -22,16 +22,18 @@ export type Selfies = Record<Pose, SelfieAnalysis>
 
 export interface FaceCheckFailure { code: FaceCheckCode; pose?: Pose }
 
-export interface Thresholds { matchPass: number; selfMin: number }
+/** matchPass: at or above → the same person. matchReject: below → clearly a
+ *  different person (auto-reject). In between → an admin decides. */
+export interface Thresholds { matchPass: number; selfMin: number; matchReject: number }
 
 export interface Decision {
-  status: 'passed' | 'review'
+  status: 'passed' | 'review' | 'rejected'
   profileMatch: number | null
   selfConsistency: number
   yawFront: number
   yawLeft: number
   yawRight: number
-  error: 'no_profile_face' | null
+  error: 'no_profile_face' | 'profile_mismatch' | null
 }
 
 // Spec constants.
@@ -42,7 +44,10 @@ const MIN_FACE_WIDTH = 0.15       // face box width ≥ 15 % of image width
 export interface YawLimits { frontMax: number; sideMin: number }
 export const DEFAULT_YAW_LIMITS: YawLimits = { frontMax: 0.25, sideMin: 0.30 }
 
-export const DEFAULT_THRESHOLDS: Thresholds = { matchPass: 0.40, selfMin: 0.20 }
+// matchReject 0.10: unrelated faces score around 0 with this model, the same
+// person rarely under 0.2 even across filters and angles. Kept well below
+// matchPass so only a clear mismatch is rejected without an admin.
+export const DEFAULT_THRESHOLDS: Thresholds = { matchPass: 0.40, selfMin: 0.20, matchReject: 0.10 }
 
 function envNumber(name: string, fallback: number): number {
   const raw = process.env[name]
@@ -51,12 +56,30 @@ function envNumber(name: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback
 }
 
-/** FACE_MATCH_PASS (default 0.40) and FACE_SELF_MIN (default 0.20). */
+/** FACE_MATCH_PASS (default 0.40), FACE_SELF_MIN (default 0.20) and
+ *  FACE_MATCH_REJECT (default 0.10; -1 turns auto-reject off). The reject line
+ *  can never reach the pass line. */
 export function thresholdsFromEnv(): Thresholds {
+  const matchPass = envNumber('FACE_MATCH_PASS', DEFAULT_THRESHOLDS.matchPass)
   return {
-    matchPass: envNumber('FACE_MATCH_PASS', DEFAULT_THRESHOLDS.matchPass),
+    matchPass,
     selfMin: envNumber('FACE_SELF_MIN', DEFAULT_THRESHOLDS.selfMin),
+    matchReject: Math.min(envNumber('FACE_MATCH_REJECT', DEFAULT_THRESHOLDS.matchReject), matchPass),
   }
+}
+
+/**
+ * Selfie vs profile photos, once both are usable: `profileMatch` is the best
+ * score over the profile photos that have a face.
+ *  - passed: a clear match from consistent selfies.
+ *  - rejected: every profile face is clearly someone else (below matchReject).
+ *    Only from consistent selfies — an unreliable selfie set proves nothing.
+ *  - review: anything in between; an admin decides.
+ */
+export function matchOutcome(profileMatch: number, selfOk: boolean, t: Thresholds): 'passed' | 'review' | 'rejected' {
+  if (selfOk && profileMatch >= t.matchPass) return 'passed'
+  if (selfOk && profileMatch < t.matchReject) return 'rejected'
+  return 'review'
 }
 
 /** FACE_YAW_FRONT_MAX (default 0.25) and FACE_YAW_SIDE_MIN (default 0.30), for
@@ -120,8 +143,8 @@ export function validateSelfies(s: Selfies, yaw: YawLimits = DEFAULT_YAW_LIMITS)
 
 /**
  * Scores + outcome for validated selfies. `profileEmbeddings` = the largest
- * face of each profile photo that had one. Never auto-fails: anything short of
- * a clear match goes to admin review.
+ * face of each profile photo that had one. A clear match passes, a clear
+ * mismatch is rejected, anything else goes to admin review.
  */
 export function decide(s: Selfies, profileEmbeddings: Float32Array[], t: Thresholds = DEFAULT_THRESHOLDS): Decision {
   const front = largestFace(s.front.faces)!
@@ -135,6 +158,6 @@ export function decide(s: Selfies, profileEmbeddings: Float32Array[], t: Thresho
 
   const base = { selfConsistency, yawFront: front.yaw, yawLeft: left.yaw, yawRight: right.yaw }
   if (profileMatch == null) return { status: 'review', profileMatch, error: 'no_profile_face', ...base }
-  const passed = profileMatch >= t.matchPass && selfConsistency >= t.selfMin
-  return { status: passed ? 'passed' : 'review', profileMatch, error: null, ...base }
+  const status = matchOutcome(profileMatch, selfConsistency >= t.selfMin, t)
+  return { status, profileMatch, error: status === 'rejected' ? 'profile_mismatch' : null, ...base }
 }

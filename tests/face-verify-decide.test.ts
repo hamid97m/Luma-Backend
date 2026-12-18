@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import {
-  validateSelfies, decide, cosineSim, largestFace, thresholdsFromEnv, type Selfies,
+  validateSelfies, decide, cosineSim, largestFace, matchOutcome, thresholdsFromEnv, type Selfies,
 } from '../src/faceVerify/decide.js'
 import { emb, face } from './helpers/faces.js'
 import type { DetectedFace } from '../src/faceVerify/engine.js'
@@ -107,10 +107,10 @@ describe('helpers', () => {
   })
 
   it('thresholds default to 0.40 / 0.20 and read the env', () => {
-    expect(thresholdsFromEnv()).toEqual({ matchPass: 0.4, selfMin: 0.2 })
+    expect(thresholdsFromEnv()).toEqual({ matchPass: 0.4, selfMin: 0.2, matchReject: 0.1 })
     process.env.FACE_MATCH_PASS = '0.5'
     process.env.FACE_SELF_MIN = 'nope'
-    expect(thresholdsFromEnv()).toEqual({ matchPass: 0.5, selfMin: 0.2 })
+    expect(thresholdsFromEnv()).toEqual({ matchPass: 0.5, selfMin: 0.2, matchReject: 0.1 })
   })
 })
 
@@ -129,5 +129,43 @@ describe('yaw limits', () => {
     const s = selfies({ left: [face({ yaw: 0.22 })], right: [face({ yaw: -0.22 })] })
     expect(validateSelfies(s)).toEqual({ code: 'not_turned', pose: 'left' })
     expect(validateSelfies(s, limits)).toBeNull()
+  })
+})
+
+describe('auto-reject', () => {
+  const t = { matchPass: 0.4, selfMin: 0.2, matchReject: 0.1 }
+
+  it('rejects only below the reject line, and only from consistent selfies', () => {
+    expect(matchOutcome(0.05, true, t)).toBe('rejected')
+    expect(matchOutcome(-0.2, true, t)).toBe('rejected')
+    expect(matchOutcome(0.1, true, t)).toBe('review')
+    expect(matchOutcome(0.39, true, t)).toBe('review')
+    expect(matchOutcome(0.4, true, t)).toBe('passed')
+    expect(matchOutcome(0.05, false, t)).toBe('review')
+    expect(matchOutcome(0.9, false, t)).toBe('review')
+  })
+
+  it('decide: a clear mismatch is rejected with profile_mismatch; the best photo counts', () => {
+    expect(decide(selfies(), [emb(95)])).toMatchObject({ status: 'rejected', error: 'profile_mismatch' })
+    expect(decide(selfies(), [emb(95), emb(80)])).toMatchObject({ status: 'review', error: null })
+    expect(decide(selfies(), [])).toMatchObject({ status: 'review', error: 'no_profile_face' })
+  })
+
+  it('FACE_MATCH_REJECT: default 0.10, -1 turns it off, never above the pass line', () => {
+    const before = { r: process.env.FACE_MATCH_REJECT, p: process.env.FACE_MATCH_PASS }
+    try {
+      delete process.env.FACE_MATCH_REJECT
+      delete process.env.FACE_MATCH_PASS
+      expect(thresholdsFromEnv().matchReject).toBe(0.1)
+      process.env.FACE_MATCH_REJECT = '-1'
+      expect(matchOutcome(-0.5, true, thresholdsFromEnv())).toBe('review')
+      process.env.FACE_MATCH_REJECT = '0.9'
+      expect(thresholdsFromEnv().matchReject).toBe(0.4)
+    } finally {
+      for (const [k, v] of [['FACE_MATCH_REJECT', before.r], ['FACE_MATCH_PASS', before.p]] as const) {
+        if (v == null) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
   })
 })

@@ -1,6 +1,6 @@
 import {
   notifyMatch, notifyNewLike, notifyNewMessage, notifyGiftIntro, notifyReferralQualified, notifyReferralReward,
-  notifyPremiumPurchased, notifyPaused, notifyFaceVerifyRequired, notifyFaceVerifyRejected, notifyFakePhotoWarning, notifyPhotoRemoved, notifyTicketReply, sendBroadcastMessage,
+  notifyPremiumPurchased, notifyPaused, notifyFaceVerifyRequired, notifyFaceVerifyRejected, notifyFacePhotoMismatch, notifyFakePhotoWarning, notifyPhotoRemoved, notifyTicketReply, sendBroadcastMessage,
   notifyMessageRequest, notifyRequestAccepted, notifyLikesUnlocked,
   referralRewardText, fakePhotoWarningText, ticketReplyText,
 } from '../bot.js'
@@ -326,6 +326,17 @@ export async function notifyUserFaceVerifyRejected(u: NotifyUser): Promise<'push
       body: stripHtml(t.notify.faceVerifyRejected), ...homeLink(),
     }),
     () => notifyFaceVerifyRejected(tg(u), localeOf(u)),
+  )
+}
+
+/** The face check found the profile photos are someone else: profile paused until
+ *  the user uploads their own photo (the app shows its paused screen). Rethrows bot errors. */
+export async function notifyUserFacePhotoMismatch(u: NotifyUser): Promise<'push' | 'bot' | 'none'> {
+  const t = tFor(localeOf(u))
+  return deliverToUser(
+    u,
+    () => ({ type: 'account_paused', title: t.push.title.facePhotoMismatch, body: stripHtml(t.notify.facePhotoMismatch), ...homeLink() }),
+    () => notifyFacePhotoMismatch(tg(u), localeOf(u)),
   )
 }
 

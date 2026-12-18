@@ -89,8 +89,11 @@ describe('gate', () => {
     authAs(u)
     const disc = await app.inject({ method: 'GET', url: '/discovery', headers: AUTH })
     expect(disc.json()).toEqual({ error: 'account_paused' })
+    // The status stays readable (the paused screen asks it why), submitting doesn't.
     const fv = await app.inject({ method: 'GET', url: '/face-verification/status', headers: AUTH })
-    expect(fv.json()).toEqual({ error: 'account_paused' })
+    expect(fv.json()).toMatchObject({ required: true, photoMismatch: false })
+    const sub = await app.inject({ method: 'POST', url: '/face-verification', headers: AUTH, payload: {} })
+    expect(sub.json()).toEqual({ error: 'account_paused' })
     // Paused-exempt route reaches its handler (400 for the empty body), not the face gate.
     const confirm = await app.inject({ method: 'POST', url: '/profile/me/photos/confirm', headers: AUTH, payload: {} })
     expect(confirm.statusCode).toBe(400)
@@ -109,7 +112,7 @@ describe('gate', () => {
 describe('GET /face-verification/status', () => {
   it('not required', async () => {
     authAs(await createUser())
-    expect((await status()).json()).toEqual({ required: false, state: 'none', verifiedAt: null, signupStep: false })
+    expect((await status()).json()).toEqual({ required: false, state: 'none', verifiedAt: null, signupStep: false, photoMismatch: false })
   })
 
   it('required: none → review → rejected; attempts before the requirement are ignored', async () => {
@@ -216,19 +219,52 @@ describe('POST /face-verification (required)', () => {
     expect((await status()).json()).toMatchObject({ state: 'review' })
   })
 
-  it('clear mismatch → rejected on the spot; the user stays blocked and may try again', async () => {
+  it('clear mismatch → photo_required: profile paused, photos removed, selfie kept; a matching new photo passes', async () => {
     const u = await profileWithPhoto()
     engineReturns(...goodSelfieFaces(), [face({ deg: 95 })])
     const res = await submit()
-    expect(res.json()).toEqual({ status: 'rejected' })
+    expect(res.json()).toEqual({ status: 'photo_required' })
     const [a] = await attempts(u.id)
-    expect(a).toMatchObject({ status: 'rejected', error: 'profile_mismatch', decided_by: null })
-    expect(a.decided_at).toBeTruthy()
-    expect((await userRow(u.id)).face_verification_required_at).toBeTruthy()
-    expect((await status()).json()).toMatchObject({ required: true, state: 'rejected' })
-    // Not stuck in "already in review": a new attempt is accepted.
-    engineReturns(...goodSelfieFaces(), [face({ deg: 5 })])
-    expect((await submit()).json()).toEqual({ status: 'passed' })
+    expect(a).toMatchObject({ status: 'pending_photos', source: 'admin', error: 'profile_mismatch', decided_at: null })
+    expect(a.ref_embedding).toHaveLength(512)
+    const [row] = await sql`select paused_at from users where id = ${u.id}`
+    expect(row.paused_at).toBeTruthy()
+    expect(await sql`select id from user_photos where user_id = ${u.id}`).toHaveLength(0)
+    // The paused screen can ask why.
+    const st = await status()
+    expect(st.statusCode).toBe(200)
+    expect(st.json()).toMatchObject({ required: true, photoMismatch: true })
+
+    // New photo (the upload lifts the pause), then the kept selfie is compared again.
+    await sql`update users set paused_at = null where id = ${u.id}`
+    const p = await createPhoto(u.id, 0)
+    await seedPhotoFile(u.id, p.id)
+    expect((await status()).json()).toMatchObject({ required: true, state: 'review', photoMismatch: false })
+    engineReturns([face({ deg: 5 })])
+    expect(await evaluateSignupVerification(u.id)).toBe('passed')
+    const after = await userRow(u.id)
+    expect(after.face_verification_required_at).toBeNull()
+    expect(after.face_verified_at).toBeTruthy()
+    expect((await status()).json()).toMatchObject({ required: false, photoMismatch: false })
+  })
+
+  it('photo_required, then another person again → paused again; requirement lifted by an admin → nothing to evaluate', async () => {
+    const u = await profileWithPhoto()
+    engineReturns(...goodSelfieFaces(), [face({ deg: 95 })])
+    await submit()
+    await sql`update users set paused_at = null where id = ${u.id}`
+    const p = await createPhoto(u.id, 0)
+    await seedPhotoFile(u.id, p.id)
+    engineReturns([face({ deg: 100 })])
+    expect(await evaluateSignupVerification(u.id)).toBe('photo_required')
+    expect((await sql`select paused_at from users where id = ${u.id}`)[0].paused_at).toBeTruthy()
+    expect(await sql`select id from user_photos where user_id = ${u.id}`).toHaveLength(0)
+    expect((await attempts(u.id))).toHaveLength(1)
+
+    await sql`update users set paused_at = null, face_verification_required_at = null where id = ${u.id}`
+    const p2 = await createPhoto(u.id, 0)
+    await seedPhotoFile(u.id, p2.id)
+    expect(await evaluateSignupVerification(u.id)).toBeNull()
   })
 
   it('a mismatch from inconsistent selfies proves nothing → review', async () => {
@@ -364,18 +400,25 @@ describe('signup step', () => {
       expect(await evaluateSignupVerification(u.id)).toBe('passed')
     })
 
-    it('clear mismatch → rejected: the user becomes required and sees "not accepted"', async () => {
+    it('clear mismatch → photo_required: paused + photos removed, not blocked by the selfie gate; a new own photo passes', async () => {
       const u = await captured()
       await addPhoto(u.id, 0)
       engineReturns([face({ deg: 95 })])
-      expect(await evaluateSignupVerification(u.id)).toBe('rejected')
+      expect(await evaluateSignupVerification(u.id)).toBe('photo_required')
       const [a] = await attempts(u.id)
-      expect(a).toMatchObject({ status: 'rejected', error: 'profile_mismatch', decided_by: null })
-      expect(a.decided_at).toBeTruthy()
-      expect((await userRow(u.id)).face_verification_required_at).toBeTruthy()
-      expect((await status()).json()).toMatchObject({ required: true, state: 'rejected' })
-      // Decided: a later photo doesn't reopen it.
-      expect(await evaluateSignupVerification(u.id)).toBeNull()
+      expect(a).toMatchObject({ status: 'pending_photos', error: 'profile_mismatch', decided_at: null })
+      expect(a.ref_embedding).toHaveLength(512)
+      expect((await userRow(u.id)).face_verification_required_at).toBeNull()
+      expect((await sql`select paused_at from users where id = ${u.id}`)[0].paused_at).toBeTruthy()
+      expect(await sql`select id from user_photos where user_id = ${u.id}`).toHaveLength(0)
+      expect((await status()).json()).toMatchObject({ required: false, photoMismatch: true })
+
+      await sql`update users set paused_at = null where id = ${u.id}`
+      await addPhoto(u.id, 0)
+      engineReturns([face({ deg: 5 })])
+      expect(await evaluateSignupVerification(u.id)).toBe('passed')
+      expect((await userRow(u.id)).face_verified_at).toBeTruthy()
+      expect((await status()).json()).toMatchObject({ photoMismatch: false })
     })
 
     it('one matching photo among mismatching ones is enough', async () => {

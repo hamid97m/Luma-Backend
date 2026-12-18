@@ -47,6 +47,7 @@ export const en = {
       'Your profile photo was reported as fake. Replace it with a real photo of yourself, or we will block your account.',
     faceVerifyRequired: 'To keep Luma safe, please verify your face 🙏 Open Luma and take three quick selfies (front, left and right). They are only used to confirm you are real, they stay confidential and are deleted after the check 🔒',
     faceVerifyRejected: 'Your face verification was not accepted 🙏 Please open Luma again and take three clear selfies in good light, with your whole face inside the frame.',
+    facePhotoMismatch: 'Your profile photo does not match the face from your face check, so it was removed and your profile is temporarily hidden. Please open Luma and upload a photo of yourself to be visible again ✨',
     fallbackName: 'Someone',
   },
   push: {
@@ -60,6 +61,7 @@ export const en = {
       accountPaused: 'Profile hidden',
       faceVerifyRequired: 'Face verification needed',
       faceVerifyRejected: 'Face verification not accepted',
+      facePhotoMismatch: 'That photo is not you',
       photoWarning: 'Check your photo',
       photoRemoved: 'A photo was removed',
       supportReply: 'Support replied',

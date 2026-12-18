@@ -415,6 +415,13 @@ export async function notifyFaceVerifyRequired(toTelegramId: number, locale: Loc
   await getBot().api.sendMessage(toTelegramId, t.notify.faceVerifyRequired, { reply_markup: keyboard })
 }
 
+/** DM: the profile photos don't match the user's selfie — upload your own photo. */
+export async function notifyFacePhotoMismatch(toTelegramId: number, locale: Locale | null): Promise<void> {
+  const t = tFor(locale)
+  const keyboard = new InlineKeyboard().webApp(t.bot.openAppButton, process.env.WEB_URL!)
+  await getBot().api.sendMessage(toTelegramId, t.notify.facePhotoMismatch, { reply_markup: keyboard })
+}
+
 /** DM: an admin rejected the user's face verification; they can try again. */
 export async function notifyFaceVerifyRejected(toTelegramId: number, locale: Locale | null): Promise<void> {
   const t = tFor(locale)

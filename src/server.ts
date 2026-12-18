@@ -58,7 +58,8 @@ export function isPausedExempt(method: string, url: string): boolean {
   const path = url.split('?')[0]
   // Web bootstrap: like /auth/verify, answers with the profile (paused: true)
   // so the client can route to the photo-required screen.
-  if (method === 'GET') return path === '/auth/me'
+  // The face-check status tells the paused screen why (photo is not the user's face).
+  if (method === 'GET') return path === '/auth/me' || path === '/face-verification/status'
   // Android signs out / refreshes its push token while paused too.
   if ((method === 'PUT' || method === 'DELETE') && path === '/devices/push-token') return true
   if (method !== 'POST') return false

@@ -1,5 +1,5 @@
 import { sql } from '../db.js'
-import { notifyUserPaused, notifyUserPhotoWarning, canReachUser } from '../notify/userNotify.js'
+import { notifyUserPaused, notifyUserPhotoWarning, canReachUser, type NotifyUser } from '../notify/userNotify.js'
 import { deleteAllPhotosForUser } from '../photos/deleteAllPhotosForUser.js'
 import type { Locale } from '../i18n/locale.js'
 
@@ -86,10 +86,14 @@ export async function maybeAutoPauseForReports(reportedUserId: string): Promise<
 
 /**
  * Hide a user from discovery until they upload a fresh photo: pause, delete
- * every photo, and DM them. Returns true only when this call transitioned the
- * user into the paused state.
+ * every photo, and DM them (`notify`: the notice to send — the default says the
+ * photo looks fake; the face check passes its own "not your photo" notice).
+ * Returns true only when this call transitioned the user into the paused state.
  */
-export async function pauseForPhotoReview(userId: string): Promise<boolean> {
+export async function pauseForPhotoReview(
+  userId: string,
+  notify: (u: NotifyUser) => Promise<unknown> = notifyUserPaused,
+): Promise<boolean> {
   // The update only matches an active, non-banned, not-already-paused row,
   // so concurrent callers can't double-pause or double-notify.
   // A failed write reads as "not paused" (false) — never fatal.
@@ -106,7 +110,7 @@ export async function pauseForPhotoReview(userId: string): Promise<boolean> {
 
   // Push first; the bot DM only when no push went out and DMs aren't declined
   // (telegram_id > 0, allows_write_to_pm !== false — checked inside).
-  Promise.resolve(notifyUserPaused(data)).catch((err) =>
+  Promise.resolve().then(() => notify(data)).catch((err) =>
     console.error('[moderation] notifyPaused failed:', err?.message ?? err))
   return true
 }

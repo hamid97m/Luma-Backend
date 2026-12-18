@@ -16,6 +16,8 @@ describe('isPausedExempt', () => {
   })
 
   it('blocks everything else, including other photo actions', () => {
+    expect(isPausedExempt('GET', '/face-verification/status')).toBe(true)
+    expect(isPausedExempt('POST', '/face-verification')).toBe(false)
     expect(isPausedExempt('GET', '/profile/me')).toBe(false)
     expect(isPausedExempt('GET', '/discovery')).toBe(false)
     expect(isPausedExempt('POST', '/swipes')).toBe(false)

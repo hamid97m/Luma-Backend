@@ -57,7 +57,8 @@ function envNumber(name: string, fallback: number): number {
 }
 
 /** FACE_MATCH_PASS (default 0.40), FACE_SELF_MIN (default 0.20) and
- *  FACE_MATCH_REJECT (default 0.10; -1 turns auto-reject off). The reject line
+ *  FACE_MATCH_REJECT (default 0.10; -1 turns it off: below it the profile photos
+ *  are treated as someone else's and have to be replaced). The reject line
  *  can never reach the pass line. */
 export function thresholdsFromEnv(): Thresholds {
   const matchPass = envNumber('FACE_MATCH_PASS', DEFAULT_THRESHOLDS.matchPass)

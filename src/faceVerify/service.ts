@@ -4,7 +4,8 @@ import sharp from 'sharp'
 import { sql } from '../db.js'
 import * as storage from '../storage.js'
 import { trackMessageWork } from '../messaging/inflight.js'
-import { notifyUserFaceVerifyRejected, type NotifyUser } from '../notify/userNotify.js'
+import { notifyUserFacePhotoMismatch } from '../notify/userNotify.js'
+import { pauseForPhotoReview } from '../moderation/autoPause.js'
 import { isFaceVerifySignupOn } from './config.js'
 import { analyzeFaces, faceEngineAvailable } from './engine.js'
 import {
@@ -45,6 +46,10 @@ export interface VerificationStatus {
   /** Onboarding should show the selfie step (setting on, signup not finished,
    *  no passed / approved / pending / review attempt yet). */
   signupStep: boolean
+  /** Paused because the latest check found the profile photos are someone
+   *  else: the paused screen says "this photo is not you" (the selfie is kept
+   *  and compared with the new photo). False again once a photo is uploaded. */
+  photoMismatch: boolean
 }
 
 interface Context {
@@ -58,6 +63,7 @@ interface Context {
   /** A signup selfie is captured and waiting for photos (re-submits allowed). */
   signupPending: boolean
   signupSetting: boolean
+  photoMismatch: boolean
 }
 
 async function loadContext(userId: string): Promise<Context | null> {
@@ -67,6 +73,7 @@ async function loadContext(userId: string): Promise<Context | null> {
   const [row] = await sql<{
     required_at: Date | null; verified_at: Date | null; age: number
     required_latest: string | null; signup_done: boolean; signup_pending: boolean
+    photo_mismatch: boolean | null
   }[]>`
     select u.face_verification_required_at as required_at, u.face_verified_at as verified_at, u.age,
            (select f.status from face_verifications f
@@ -76,7 +83,9 @@ async function loadContext(userId: string): Promise<Context | null> {
            exists (select 1 from face_verifications f
              where f.user_id = u.id and f.status in ('passed', 'approved', 'pending_photos', 'review')) as signup_done,
            exists (select 1 from face_verifications f
-             where f.user_id = u.id and f.source = 'signup' and f.status = 'pending_photos') as signup_pending
+             where f.user_id = u.id and f.source = 'signup' and f.status = 'pending_photos') as signup_pending,
+           u.paused_at is not null and (select f.status = 'pending_photos' and f.error = 'profile_mismatch'
+             from face_verifications f where f.user_id = u.id order by f.created_at desc limit 1) as photo_mismatch
     from users u where u.id = ${userId}`
   if (!row) return null
   return {
@@ -86,6 +95,7 @@ async function loadContext(userId: string): Promise<Context | null> {
     requiredLatest: row.required_latest,
     signupDone: row.signup_done,
     signupPending: row.signup_pending,
+    photoMismatch: row.photo_mismatch === true,
     signupSetting: await isFaceVerifySignupOn(),
   }
 }
@@ -99,7 +109,9 @@ export async function getVerificationStatus(userId: string): Promise<Verificatio
   if (!c) return null
   const required = c.requiredAt != null
   const state: VerificationState = !required ? 'none'
-    : c.requiredLatest === 'review' ? 'review'
+    // pending_photos here: the selfie is waiting for the comparison with a new
+    // profile photo (runs right after the upload) — nothing for the user to do.
+    : c.requiredLatest === 'review' || c.requiredLatest === 'pending_photos' ? 'review'
     : c.requiredLatest === 'rejected' ? 'rejected'
     : 'none'
   return {
@@ -107,11 +119,12 @@ export async function getVerificationStatus(userId: string): Promise<Verificatio
     state,
     verifiedAt: c.verifiedAt ? new Date(c.verifiedAt).toISOString() : null,
     signupStep: signupAllowed(c) && !c.signupDone,
+    photoMismatch: c.photoMismatch,
   }
 }
 
 export type SubmitResult =
-  | { httpStatus: 200; body: { status: 'passed' | 'review' | 'captured' | 'rejected' } }
+  | { httpStatus: 200; body: { status: 'passed' | 'review' | 'captured' | 'photo_required' } }
   | { httpStatus: 400; body: { error: 'invalid_image'; pose: Pose } }
   | { httpStatus: 413; body: { error: 'image_too_large'; pose: Pose } }
   | { httpStatus: 409; body: { error: 'not_required' | 'already_in_review' } }
@@ -168,7 +181,7 @@ async function profileEmbeddings(userId: string): Promise<Float32Array[]> {
 }
 
 interface AttemptFields {
-  status: 'passed' | 'review' | 'pending_photos' | 'rejected'
+  status: 'passed' | 'review' | 'pending_photos'
   source: 'admin' | 'signup'
   profile_match?: number | null
   self_consistency?: number | null
@@ -184,8 +197,8 @@ export const selfiePath = (userId: string, verificationId: string, pose: Pose) =
 
 /**
  * Store the selfies + the attempt row. A pass also lifts the requirement and
- * marks the user verified. A signup capture replaces any earlier
- * pending_photos signup attempt (row + files), so the latest is the one
+ * marks the user verified. A new attempt replaces any earlier pending_photos
+ * attempt of the same source (row + files), so the latest is the one
  * evaluated. Selfie write failures are logged and the attempt is kept without
  * them (paths null); a failed row insert removes the new files.
  */
@@ -209,16 +222,12 @@ async function recordAttempt(
   let replaced: { front_path: string | null; left_path: string | null; right_path: string | null }[] = []
   try {
     await sql.begin(async (tx) => {
-      if (fields.source === 'signup') {
-        replaced = await tx`
-          delete from face_verifications
-          where user_id = ${userId} and source = 'signup' and status = 'pending_photos'
-          returning front_path, left_path, right_path`
-      }
+      replaced = await tx`
+        delete from face_verifications
+        where user_id = ${userId} and source = ${fields.source} and status = 'pending_photos'
+        returning front_path, left_path, right_path`
       await tx`insert into face_verifications ${tx({
         id, user_id: userId, ...rest,
-        // An automatic reject is decided on the spot (no admin: decided_by stays null).
-        ...(fields.status === 'rejected' ? { decided_at: new Date() } : {}),
         front_path: paths.front ?? null, left_path: paths.left ?? null, right_path: paths.right ?? null,
       })}`
       if (ref_embedding) {
@@ -326,6 +335,17 @@ export async function submitFaceVerification(userId: string, body: unknown): Pro
   }
 
   const d = decide(selfies, profiles, thresholds)
+  if (d.status === 'rejected') {
+    // Good selfies, clearly another person in the profile photos: keep the
+    // selfie as the reference and make the user replace the photos.
+    await recordAttempt(userId, images, {
+      status: 'pending_photos', source,
+      profile_match: d.profileMatch, self_consistency: d.selfConsistency, ...yaws,
+      error: 'profile_mismatch', ref_embedding: front.embedding,
+    })
+    await requireOwnPhoto(userId)
+    return { httpStatus: 200, body: { status: 'photo_required' } }
+  }
   await recordAttempt(userId, images, {
     status: d.status, source,
     profile_match: d.profileMatch,
@@ -342,64 +362,77 @@ export async function submitFaceVerification(userId: string, body: unknown): Pro
 const RETRYABLE_REVIEW_ERRORS = new Set([null, 'no_profile_face'])
 
 type EvalRow = {
-  id: string; status: string; error: string | null; self_consistency: number | null
+  id: string; status: string; source: 'admin' | 'signup'; error: string | null; self_consistency: number | null
   ref_embedding: number[] | null; decided_at: Date | null
 }
 
 /**
- * Compare the user's latest signup selfie with their current profile photos.
- * Runs for a `pending_photos` attempt, and re-runs for an undecided signup
- * `review` whose cause a new photo could fix (weak match / no face found).
- * passed → face_verified_at = now(). A clear mismatch → rejected: the user
- * becomes required (blocked until a new check passes) and is told, as with an
- * admin's reject. Anything else → review (never blocks the user).
- * Returns the new status, or null when there was nothing to evaluate.
+ * The selfies are fine and the profile photos clearly show someone else: the
+ * photos are what has to change. Pauses the profile, removes every photo (a
+ * removed photo can't be uploaded again) and tells the user. Best-effort; a
+ * user who is already paused or banned is left as is.
+ */
+async function requireOwnPhoto(userId: string): Promise<void> {
+  try {
+    await pauseForPhotoReview(userId, notifyUserFacePhotoMismatch)
+  } catch (err) {
+    console.error('[faceVerify] pause for photo mismatch failed:', (err as Error)?.message ?? err)
+  }
+}
+
+/**
+ * Compare the user's kept selfie with their current profile photos. Runs for a
+ * `pending_photos` attempt (signup selfie waiting for the first photo, or any
+ * attempt whose photos were a clear mismatch), and re-runs for an undecided
+ * signup `review` whose cause a new photo could fix (weak match / no face).
+ * passed → face_verified_at = now() (an admin's requirement is lifted).
+ * A clear mismatch → photo_required: the attempt keeps waiting
+ * (pending_photos, error profile_mismatch) and the user has to upload their
+ * own photo, which runs this again. Anything else → review.
+ * Returns the outcome, or null when there was nothing to evaluate.
  * Engine failures throw for re-evaluations; a pending attempt goes to review.
  */
-export async function evaluateSignupVerification(userId: string): Promise<'passed' | 'review' | 'rejected' | null> {
+export async function evaluateSignupVerification(userId: string): Promise<'passed' | 'review' | 'photo_required' | null> {
   const [row] = await sql<EvalRow[]>`
-    select id, status, error, self_consistency, ref_embedding, decided_at
+    select id, status, source, error, self_consistency, ref_embedding, decided_at
     from face_verifications
-    where user_id = ${userId} and source = 'signup'
+    where user_id = ${userId} and (source = 'signup' or status = 'pending_photos')
     order by created_at desc limit 1`
   if (!row || row.decided_at) return null
   const pending = row.status === 'pending_photos'
-  const retryReview = row.status === 'review' && RETRYABLE_REVIEW_ERRORS.has(row.error) && row.ref_embedding != null
+  const retryReview = row.source === 'signup' && row.status === 'review'
+    && RETRYABLE_REVIEW_ERRORS.has(row.error) && row.ref_embedding != null
   if (!pending && !retryReview) return null
+  if (row.source === 'admin') {
+    // Only while the requirement stands (an admin may have lifted or approved it).
+    const [u] = await sql<{ required: boolean }[]>`
+      select face_verification_required_at is not null as required from users where id = ${userId}`
+    if (!u?.required) return null
+  }
 
-  const setResult = async (status: 'passed' | 'review' | 'rejected', profileMatch: number | null, error: string | null) => {
-    const updated = await sql.begin(async (tx) => {
+  const setResult = async (status: 'passed' | 'review' | 'pending_photos', profileMatch: number | null, error: string | null) => {
+    return sql.begin(async (tx) => {
       const rows = await tx`
-        update face_verifications set status = ${status}, profile_match = ${profileMatch}, error = ${error},
-               decided_at = ${status === 'rejected' ? tx`now()` : null}
+        update face_verifications set status = ${status}, profile_match = ${profileMatch}, error = ${error}
         where id = ${row.id} and status = ${row.status} and decided_at is null
         returning id`
       if (rows.length && status === 'passed') {
-        await tx`update users set face_verified_at = now() where id = ${userId}`
-      }
-      // Same now() as decided_at, so the status screen shows "not accepted, try again".
-      if (rows.length && status === 'rejected') {
-        await tx`
-          update users set face_verification_required_at = coalesce(face_verification_required_at, now())
-          where id = ${userId}`
+        if (row.source === 'admin') {
+          await tx`update users set face_verified_at = now(), face_verification_required_at = null where id = ${userId}`
+        } else {
+          await tx`update users set face_verified_at = now() where id = ${userId}`
+        }
       }
       return rows.length > 0
     })
-    if (updated && status === 'rejected') {
-      const [user] = await sql<NotifyUser[]>`
-        select id, telegram_id, allows_write_to_pm, locale from users where id = ${userId}`
-      if (user) {
-        trackMessageWork(notifyUserFaceVerifyRejected(user).catch((err) =>
-          console.error('[faceVerify] reject notice failed:', (err as Error)?.message ?? err)))
-      }
-    }
-    return updated ? status : null
   }
+  const review = async (profileMatch: number | null, error: string | null) =>
+    (await setResult('review', profileMatch, error)) ? 'review' as const : null
 
   // Captured without a usable reference (engine was down, or the reference
   // expired with the selfies): an admin has to look.
-  if (!row.ref_embedding) return setResult('review', null, row.error ?? 'reference_expired')
-  if (!faceEngineAvailable()) return pending ? setResult('review', null, 'engine_unavailable') : null
+  if (!row.ref_embedding) return review(null, row.error === 'profile_mismatch' ? 'reference_expired' : row.error ?? 'reference_expired')
+  if (!faceEngineAvailable()) return pending ? review(null, 'engine_unavailable') : null
 
   let profiles: Float32Array[]
   try {
@@ -407,18 +440,22 @@ export async function evaluateSignupVerification(userId: string): Promise<'passe
   } catch (err) {
     if (!pending) throw err
     console.error('[faceVerify] engine failed on profile photos:', (err as Error)?.message ?? err)
-    return setResult('review', null, 'engine_error')
+    return review(null, 'engine_error')
   }
-  if (profiles.length === 0) return setResult('review', null, 'no_profile_face')
+  if (profiles.length === 0) return review(null, 'no_profile_face')
 
   const ref = Float32Array.from(row.ref_embedding)
   const profileMatch = Math.max(...profiles.map((e) => cosineSim(ref, e)))
   const thresholds = thresholdsFromEnv()
   const selfOk = row.error !== 'self_inconsistent' && (row.self_consistency == null || row.self_consistency >= thresholds.selfMin)
   const outcome = matchOutcome(profileMatch, selfOk, thresholds)
-  if (outcome === 'passed') return setResult('passed', profileMatch, null)
-  if (outcome === 'rejected') return setResult('rejected', profileMatch, 'profile_mismatch')
-  return setResult('review', profileMatch, row.error === 'self_inconsistent' ? 'self_inconsistent' : null)
+  if (outcome === 'passed') return (await setResult('passed', profileMatch, null)) ? 'passed' : null
+  if (outcome === 'rejected') {
+    if (!(await setResult('pending_photos', profileMatch, 'profile_mismatch'))) return null
+    await requireOwnPhoto(userId)
+    return 'photo_required'
+  }
+  return review(profileMatch, row.error === 'self_inconsistent' ? 'self_inconsistent' : null)
 }
 
 // One evaluation at a time per user; a request arriving mid-run queues one more.

@@ -163,3 +163,18 @@ describe('cosine / l2normalize', () => {
     expect(n[1]).toBeCloseTo(0.8)
   })
 })
+
+describe('padImage (close-up retry)', () => {
+  it('centres the image on a mid-grey border', async () => {
+    const { padImage } = await import('../src/faceVerify/engine.js')
+    const img = { data: new Uint8Array([1, 2, 3, 4, 5, 6]), width: 2, height: 1 }
+    const out = padImage(img, 1)
+    expect(out.width).toBe(4)
+    expect(out.height).toBe(3)
+    const px = (x: number, y: number) => Array.from(out.data.subarray((y * 4 + x) * 3, (y * 4 + x) * 3 + 3))
+    expect(px(0, 0)).toEqual([127, 127, 127])
+    expect(px(1, 1)).toEqual([1, 2, 3])
+    expect(px(2, 1)).toEqual([4, 5, 6])
+    expect(px(3, 2)).toEqual([127, 127, 127])
+  })
+})

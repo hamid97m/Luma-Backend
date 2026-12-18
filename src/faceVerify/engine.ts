@@ -146,6 +146,22 @@ export async function analyzeFaces(image: Buffer): Promise<DetectedFace[]> {
 
 // ── Pipeline ─────────────────────────────────────────────────────────────────
 
+/** Border added on each side (fraction of the longest side) for the retry. */
+const PAD_RETRY = 0.3
+
+/** The image centred on a mid-grey canvas `pad` px larger on every side. */
+export function padImage(img: { data: Uint8Array; width: number; height: number }, pad: number) {
+  const width = img.width + 2 * pad
+  const height = img.height + 2 * pad
+  const data = new Uint8Array(width * height * 3).fill(127)
+  const rowBytes = img.width * 3
+  for (let y = 0; y < img.height; y++) {
+    const from = y * rowBytes
+    data.set(img.data.subarray(from, from + rowBytes), ((y + pad) * width + pad) * 3)
+  }
+  return { data, width, height }
+}
+
 interface Rgb {
   data: Uint8Array
   width: number
@@ -237,16 +253,26 @@ async function embed(rec: Ort.InferenceSession, img: Rgb, faces: RawDetection[])
 }
 
 async function analyze(image: Buffer): Promise<DetectedFace[]> {
-  const { rgb, factor } = await decode(image)
+  const decoded = await decode(image)
+  const factor = decoded.factor
+  let rgb = decoded.rgb
+  let pad = 0
   const s = await getSessions()
-  const raw = await detect(s.det, rgb)
+  let raw = await detect(s.det, rgb)
+  if (raw.length === 0) {
+    // SCRFD misses a face that fills the whole frame (tight close-up crops,
+    // common in profile photos). Retry once with a border around the image.
+    pad = Math.round(PAD_RETRY * Math.max(rgb.width, rgb.height))
+    rgb = padImage(rgb, pad)
+    raw = await detect(s.det, rgb)
+  }
   if (raw.length === 0) return []
   const embeddings = await embed(s.rec, rgb, raw)
   return raw
     .map((d, i) => {
-      const kps = d.kps.map(([x, y]) => [x * factor, y * factor] as [number, number])
+      const kps = d.kps.map(([x, y]) => [(x - pad) * factor, (y - pad) * factor] as [number, number])
       return {
-        box: d.box.map((v) => v * factor) as [number, number, number, number],
+        box: d.box.map((v) => (v - pad) * factor) as [number, number, number, number],
         score: d.score,
         kps,
         yaw: yawFromKps(kps),

@@ -2,7 +2,7 @@ import type { DetectedFace } from './engine.js'
 
 /**
  * Pure face-verification decision (no I/O). Inputs are the engine's analyses
- * of the three selfies and the embeddings of the largest face in each current
+ * of the selfies (front only, or front + left + right — see posesFor) and the embeddings of the largest face in each current
  * profile photo. See docs/superpowers/specs/2026-12-18-face-verification-design.md.
  */
 
@@ -18,7 +18,17 @@ export interface SelfieAnalysis {
   width: number
 }
 
-export type Selfies = Record<Pose, SelfieAnalysis>
+/** The front selfie, plus the two side shots when the flow asks for them. */
+export type Selfies = { front: SelfieAnalysis; left?: SelfieAnalysis; right?: SelfieAnalysis }
+
+/**
+ * Which selfies a check needs. Only the admin-required check (a user someone
+ * already doubts) keeps the head turns; signup and the voluntary check take a
+ * single front selfie — the turns lost two of three signups (2026-12-20).
+ */
+export function posesFor(source: 'admin' | 'signup' | 'self'): readonly Pose[] {
+  return source === 'admin' ? POSES : ['front']
+}
 
 export interface FaceCheckFailure { code: FaceCheckCode; pose?: Pose }
 
@@ -29,10 +39,11 @@ export interface Thresholds { matchPass: number; selfMin: number; matchReject: n
 export interface Decision {
   status: 'passed' | 'review' | 'rejected'
   profileMatch: number | null
-  selfConsistency: number
+  /** Null for a single front selfie (nothing to compare it with). */
+  selfConsistency: number | null
   yawFront: number
-  yawLeft: number
-  yawRight: number
+  yawLeft: number | null
+  yawRight: number | null
   error: 'no_profile_face' | 'profile_mismatch' | null
 }
 
@@ -114,32 +125,45 @@ export function cosineSim(a: Float32Array, b: Float32Array): number {
 }
 
 /** First validation failure (checked in spec order, poses front → left → right
- *  within each code), or null when the three selfies are usable. */
+ *  within each code), or null when the selfies given are usable. The side
+ *  rules apply only when both side shots are there. */
 export function validateSelfies(s: Selfies, yaw: YawLimits = DEFAULT_YAW_LIMITS): FaceCheckFailure | null {
-  for (const pose of POSES) if (s[pose].faces.length === 0) return { code: 'no_face', pose }
+  const given = POSES.filter((p) => s[p] != null).map((pose) => ({ pose, shot: s[pose]! }))
+  for (const { pose, shot } of given) if (shot.faces.length === 0) return { code: 'no_face', pose }
 
-  for (const pose of POSES) {
-    const big = largestFace(s[pose].faces)!
+  for (const { pose, shot } of given) {
+    const big = largestFace(shot.faces)!
     const bigArea = area(big)
-    const sizable = s[pose].faces.filter((f) => area(f) >= SECOND_FACE_MIN_AREA * bigArea)
+    const sizable = shot.faces.filter((f) => area(f) >= SECOND_FACE_MIN_AREA * bigArea)
     if (sizable.length > 1) return { code: 'multiple_faces', pose }
   }
 
-  for (const pose of POSES) {
-    const big = largestFace(s[pose].faces)!
-    const width = s[pose].width
-    if (!(width > 0) || (big.box[2] - big.box[0]) < MIN_FACE_WIDTH * width) return { code: 'face_too_small', pose }
+  for (const { pose, shot } of given) {
+    const big = largestFace(shot.faces)!
+    if (!(shot.width > 0) || (big.box[2] - big.box[0]) < MIN_FACE_WIDTH * shot.width) return { code: 'face_too_small', pose }
   }
 
-  const yawOf = (pose: Pose) => largestFace(s[pose].faces)!.yaw
-  if (Math.abs(yawOf('front')) > yaw.frontMax) return { code: 'not_frontal', pose: 'front' }
+  if (Math.abs(largestFace(s.front.faces)!.yaw) > yaw.frontMax) return { code: 'not_frontal', pose: 'front' }
+  if (!s.left || !s.right) return null
+  const sideYaw = { left: largestFace(s.left.faces)!.yaw, right: largestFace(s.right.faces)!.yaw }
   for (const pose of ['left', 'right'] as const) {
-    if (Math.abs(yawOf(pose)) < yaw.sideMin) return { code: 'not_turned', pose }
+    if (Math.abs(sideYaw[pose]) < yaw.sideMin) return { code: 'not_turned', pose }
   }
   // Which side is "left" isn't enforced (front cameras mirror differently per
   // device) — only that the two side shots turn opposite ways.
-  if (Math.sign(yawOf('left')) === Math.sign(yawOf('right'))) return { code: 'same_side' }
+  if (Math.sign(sideYaw.left) === Math.sign(sideYaw.right)) return { code: 'same_side' }
   return null
+}
+
+/** How alike the front selfie and the side shots are (the lowest of the two);
+ *  null when there are no side shots. */
+export function selfConsistencyOf(s: Selfies): number | null {
+  if (!s.left || !s.right) return null
+  const front = largestFace(s.front.faces)!
+  return Math.min(
+    cosineSim(front.embedding, largestFace(s.left.faces)!.embedding),
+    cosineSim(front.embedding, largestFace(s.right.faces)!.embedding),
+  )
 }
 
 /**
@@ -149,16 +173,18 @@ export function validateSelfies(s: Selfies, yaw: YawLimits = DEFAULT_YAW_LIMITS)
  */
 export function decide(s: Selfies, profileEmbeddings: Float32Array[], t: Thresholds = DEFAULT_THRESHOLDS): Decision {
   const front = largestFace(s.front.faces)!
-  const left = largestFace(s.left.faces)!
-  const right = largestFace(s.right.faces)!
-
-  const selfConsistency = Math.min(cosineSim(front.embedding, left.embedding), cosineSim(front.embedding, right.embedding))
+  const selfConsistency = selfConsistencyOf(s)
   const profileMatch = profileEmbeddings.length
     ? Math.max(...profileEmbeddings.map((e) => cosineSim(front.embedding, e)))
     : null
 
-  const base = { selfConsistency, yawFront: front.yaw, yawLeft: left.yaw, yawRight: right.yaw }
+  const base = {
+    selfConsistency, yawFront: front.yaw,
+    yawLeft: s.left ? largestFace(s.left.faces)!.yaw : null,
+    yawRight: s.right ? largestFace(s.right.faces)!.yaw : null,
+  }
   if (profileMatch == null) return { status: 'review', profileMatch, error: 'no_profile_face', ...base }
-  const status = matchOutcome(profileMatch, selfConsistency >= t.selfMin, t)
+  // A single selfie has no consistency score: it counts as consistent.
+  const status = matchOutcome(profileMatch, selfConsistency == null || selfConsistency >= t.selfMin, t)
   return { status, profileMatch, error: status === 'rejected' ? 'profile_mismatch' : null, ...base }
 }

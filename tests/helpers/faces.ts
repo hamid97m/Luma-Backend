@@ -29,3 +29,6 @@ export const goodSelfieFaces = (deg = { front: 0, left: 20, right: 25 }) => [
   [face({ yaw: 0.5, deg: deg.left })],
   [face({ yaw: -0.5, deg: deg.right })],
 ]
+
+/** Engine faces for a good single front selfie (signup and the voluntary check). */
+export const goodFrontFace = (deg = 0) => [[face({ yaw: 0.02, deg })]]

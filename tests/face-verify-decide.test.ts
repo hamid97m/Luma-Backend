@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import {
-  validateSelfies, decide, cosineSim, largestFace, matchOutcome, thresholdsFromEnv, type Selfies,
+  validateSelfies, decide, cosineSim, largestFace, matchOutcome, posesFor, thresholdsFromEnv, type Selfies,
 } from '../src/faceVerify/decide.js'
 import { emb, face } from './helpers/faces.js'
 import type { DetectedFace } from '../src/faceVerify/engine.js'
@@ -149,6 +149,19 @@ describe('auto-reject', () => {
     expect(decide(selfies(), [emb(95)])).toMatchObject({ status: 'rejected', error: 'profile_mismatch' })
     expect(decide(selfies(), [emb(95), emb(80)])).toMatchObject({ status: 'review', error: null })
     expect(decide(selfies(), [])).toMatchObject({ status: 'review', error: 'no_profile_face' })
+  })
+
+  it('a single front selfie: only the front rules apply, and it counts as consistent', () => {
+    const one = (faces = [face({ yaw: 0.05 })]): Selfies => ({ front: { faces, width: W } })
+    expect(validateSelfies(one())).toBeNull()
+    expect(validateSelfies(one([]))).toEqual({ code: 'no_face', pose: 'front' })
+    expect(validateSelfies(one([face({ yaw: 0.4 })]))).toEqual({ code: 'not_frontal', pose: 'front' })
+    expect(decide(one(), [emb(5)])).toMatchObject({ status: 'passed', selfConsistency: null, yawLeft: null, yawRight: null })
+    expect(decide(one(), [emb(95)])).toMatchObject({ status: 'rejected', error: 'profile_mismatch' })
+    expect(decide(one(), [emb(80)])).toMatchObject({ status: 'review' })
+    expect(posesFor('admin')).toEqual(['front', 'left', 'right'])
+    expect(posesFor('signup')).toEqual(['front'])
+    expect(posesFor('self')).toEqual(['front'])
   })
 
   it('FACE_MATCH_REJECT: default 0.10, -1 turns it off, never above the pass line', () => {

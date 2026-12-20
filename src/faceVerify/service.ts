@@ -10,7 +10,8 @@ import { isFaceVerifySignupOn } from './config.js'
 import { faceVerifiedSql, faceInReviewSql } from './badge.js'
 import { analyzeFaces, faceEngineAvailable } from './engine.js'
 import {
-  cosineSim, decide, largestFace, matchOutcome, thresholdsFromEnv, validateSelfies, yawLimitsFromEnv, POSES,
+  cosineSim, decide, largestFace, matchOutcome, posesFor, selfConsistencyOf, thresholdsFromEnv, validateSelfies,
+  yawLimitsFromEnv, POSES,
   type Pose, type Selfies, type FaceCheckCode,
 } from './decide.js'
 
@@ -32,6 +33,10 @@ import {
  *    the admin-required flow (passed / review / clear mismatch → own photo
  *    required), but it never blocks: no requirement is set, a review just
  *    waits in the admin queue (an admin's reject then starts the requirement).
+ *
+ * The admin-required check takes three selfies (front / left / right); signup
+ * and the voluntary check take one front selfie (posesFor) — side shots an
+ * older app still sends for those are ignored.
  *
  * Selfies are re-encoded in memory and, for a stored attempt, written to the
  * private 'face-verification' bucket; the daily cleanup deletes them (and the
@@ -222,15 +227,17 @@ export const selfiePath = (userId: string, verificationId: string, pose: Pose) =
  */
 async function recordAttempt(
   userId: string,
-  images: Record<Pose, { data: Buffer }>,
+  images: Partial<Record<Pose, { data: Buffer }>>,
   fields: AttemptFields,
 ): Promise<void> {
   const id = randomUUID()
   const paths: Partial<Record<Pose, string>> = {}
   for (const pose of POSES) {
+    const image = images[pose]
+    if (!image) continue
     const path = selfiePath(userId, id, pose)
     try {
-      await storage.upload(FACE_BUCKET, path, images[pose].data)
+      await storage.upload(FACE_BUCKET, path, image.data)
       paths[pose] = path
     } catch (err) {
       console.error('[faceVerify] selfie store failed:', (err as Error)?.message ?? err)
@@ -268,7 +275,8 @@ async function recordAttempt(
 }
 
 /**
- * Handle one submission: { front, left, right } base64 images. Never fails on
+ * Handle one submission: { front, left, right } base64 images (only `front`
+ * for signup and the voluntary check). Never fails on
  * engine trouble — an unavailable or failing engine stores a `review` attempt
  * (signup: `pending_photos`) with error engine_unavailable / engine_error.
  * DB errors propagate.
@@ -291,8 +299,9 @@ export async function submitFaceVerification(userId: string, body: unknown): Pro
   }
 
   const input = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>
-  const images = {} as Record<Pose, { data: Buffer; width: number }>
-  for (const pose of POSES) {
+  const poses = posesFor(source)
+  const images: Partial<Record<Pose, { data: Buffer; width: number }>> = {}
+  for (const pose of poses) {
     const raw = decodeBase64Image(input[pose])
     if (!raw) return { httpStatus: 400, body: { error: 'invalid_image', pose } }
     if (raw.length > MAX_SELFIE_BYTES) return { httpStatus: 413, body: { error: 'image_too_large', pose } }
@@ -315,10 +324,12 @@ export async function submitFaceVerification(userId: string, body: unknown): Pro
 
   let selfies: Selfies
   try {
-    selfies = {} as Selfies
-    for (const pose of POSES) {
-      selfies[pose] = { faces: await analyzeFaces(images[pose].data), width: images[pose].width }
+    const analysed: Partial<Selfies> = {}
+    for (const pose of poses) {
+      const image = images[pose]!
+      analysed[pose] = { faces: await analyzeFaces(image.data), width: image.width }
     }
+    selfies = analysed as Selfies
   } catch (err) {
     console.error('[faceVerify] engine failed on selfies:', (err as Error)?.message ?? err)
     return engineFallback('engine_error')
@@ -333,16 +344,18 @@ export async function submitFaceVerification(userId: string, body: unknown): Pro
   }
 
   const front = largestFace(selfies.front.faces)!
-  const left = largestFace(selfies.left.faces)!
-  const right = largestFace(selfies.right.faces)!
-  const yaws = { yaw_front: front.yaw, yaw_left: left.yaw, yaw_right: right.yaw }
+  const yaws = {
+    yaw_front: front.yaw,
+    yaw_left: selfies.left ? largestFace(selfies.left.faces)!.yaw : null,
+    yaw_right: selfies.right ? largestFace(selfies.right.faces)!.yaw : null,
+  }
   const thresholds = thresholdsFromEnv()
 
   if (source === 'signup') {
-    const selfConsistency = Math.min(cosineSim(front.embedding, left.embedding), cosineSim(front.embedding, right.embedding))
+    const selfConsistency = selfConsistencyOf(selfies)
     await recordAttempt(userId, images, {
       status: 'pending_photos', source, self_consistency: selfConsistency, ...yaws,
-      error: selfConsistency < thresholds.selfMin ? 'self_inconsistent' : null,
+      error: selfConsistency != null && selfConsistency < thresholds.selfMin ? 'self_inconsistent' : null,
       ref_embedding: front.embedding,
     })
     return { httpStatus: 200, body: { status: 'captured' } }

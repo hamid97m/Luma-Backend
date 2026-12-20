@@ -20,7 +20,7 @@ import { settleMessageWork } from '../src/messaging/inflight.js'
 import { AUTH, authAs } from './helpers/auth.js'
 import { resetDb, createUser, createPhoto, insertRow, sql } from './helpers/db.js'
 import { seedPhotoFile } from './helpers/profile.js'
-import { emb, face, jpegBase64, goodSelfieFaces } from './helpers/faces.js'
+import { emb, face, jpegBase64, goodSelfieFaces, goodFrontFace } from './helpers/faces.js'
 
 let app: Awaited<ReturnType<typeof buildApp>>
 let img: string
@@ -35,7 +35,7 @@ beforeEach(async () => {
 
 const selfieFile = (path: string) => join(process.env.MEDIA_DIR!, 'private', 'face-verification', ...path.split('/'))
 
-/** Queue engine results: 3 selfies then one entry per profile photo. */
+/** Queue engine results: the selfies (3 for the required check, 1 otherwise) then one entry per profile photo. */
 function engineReturns(...results: ReturnType<typeof face>[][]) {
   for (const r of results) vi.mocked(analyzeFaces).mockResolvedValueOnce(r)
 }
@@ -50,6 +50,8 @@ async function profileWithPhoto(overrides: Record<string, unknown> = {}) {
 
 const submit = (payload: Record<string, unknown> = { front: img, left: img, right: img }) =>
   app.inject({ method: 'POST', url: '/face-verification', headers: AUTH, payload })
+/** What the app sends for signup and the voluntary check: one front selfie. */
+const submitFront = () => submit({ front: img })
 const status = () => app.inject({ method: 'GET', url: '/face-verification/status', headers: AUTH })
 const userRow = async (id: string) =>
   (await sql`select face_verification_required_at, face_verified_at from users where id = ${id}`)[0]
@@ -312,8 +314,8 @@ describe('signup step', () => {
 
   it('captures the selfie as the reference (pending_photos), never blocks', async () => {
     const u = await signupUser()
-    engineReturns(...goodSelfieFaces())
-    const res = await submit()
+    engineReturns(...goodFrontFace())
+    const res = await submitFront()
     expect(res.statusCode).toBe(200)
     expect(res.json()).toEqual({ status: 'captured' })
     const [a] = await attempts(u.id)
@@ -321,16 +323,19 @@ describe('signup step', () => {
     expect(a.ref_embedding).toHaveLength(512)
     expect(a.ref_embedding[0]).toBeCloseTo(1, 5)
     expect((await userRow(u.id)).face_verification_required_at).toBeNull()
-    expect(analyzeFaces).toHaveBeenCalledTimes(3)
+    expect(analyzeFaces).toHaveBeenCalledTimes(1)
+    // One selfie: only the front file, no side scores.
+    expect(a).toMatchObject({ left_path: null, right_path: null, yaw_left: null, yaw_right: null, self_consistency: null })
+    expect(existsSync(selfieFile(a.front_path))).toBe(true)
   })
 
   it('a re-submit while pending replaces the previous attempt and its files', async () => {
     const u = await signupUser()
-    engineReturns(...goodSelfieFaces())
-    await submit()
+    engineReturns(...goodFrontFace())
+    await submitFront()
     const [first] = await attempts(u.id)
-    engineReturns(...goodSelfieFaces())
-    expect((await submit()).json()).toEqual({ status: 'captured' })
+    engineReturns(...goodFrontFace())
+    expect((await submitFront()).json()).toEqual({ status: 'captured' })
     const rows = await attempts(u.id)
     expect(rows).toHaveLength(1)
     expect(rows[0].id).not.toBe(first.id)
@@ -338,42 +343,50 @@ describe('signup step', () => {
     expect(existsSync(selfieFile(rows[0].front_path))).toBe(true)
   })
 
-  it('marks self_inconsistent selfies', async () => {
+  it('side shots an older app still sends are ignored', async () => {
     const u = await signupUser()
-    engineReturns(...goodSelfieFaces({ front: 0, left: 20, right: 85 }))
-    await submit()
-    expect((await attempts(u.id))[0]).toMatchObject({ status: 'pending_photos', error: 'self_inconsistent' })
+    engineReturns(...goodFrontFace())
+    expect((await submit({ front: img, left: 'not base64!!', right: img })).json()).toEqual({ status: 'captured' })
+    expect(analyzeFaces).toHaveBeenCalledTimes(1)
+    expect((await attempts(u.id))[0]).toMatchObject({ status: 'pending_photos', error: null, left_path: null, right_path: null })
+  })
+
+  it('400 invalid_image without a front selfie', async () => {
+    await signupUser()
+    const res = await submit({ left: img, right: img })
+    expect(res.statusCode).toBe(400)
+    expect(res.json()).toEqual({ error: 'invalid_image', pose: 'front' })
   })
 
   it('validation 422 codes apply to signup too', async () => {
     await signupUser()
-    engineReturns([face({ yaw: 0.4 })], [face({ yaw: 0.5 })], [face({ yaw: -0.5 })])
-    expect((await submit()).json()).toEqual({ error: 'face_check_failed', code: 'not_frontal', pose: 'front' })
+    engineReturns([face({ yaw: 0.4 })])
+    expect((await submitFront()).json()).toEqual({ error: 'face_check_failed', code: 'not_frontal', pose: 'front' })
   })
 
   it('409 not_required once a signup attempt is in review, or with the setting off', async () => {
     const u = await signupUser()
     await insertRow('face_verifications', { user_id: u.id, status: 'review', source: 'signup' })
-    expect((await submit()).json()).toEqual({ error: 'not_required' })
+    expect((await submitFront()).json()).toEqual({ error: 'not_required' })
     await sql`delete from face_verifications`
     await sql`update moderation_config set face_verify_signup = false`
-    expect((await submit()).json()).toEqual({ error: 'not_required' })
+    expect((await submitFront()).json()).toEqual({ error: 'not_required' })
   })
 
   it('engine unavailable at capture → captured; evaluation later sends it to review', async () => {
     const u = await signupUser()
     vi.mocked(faceEngineAvailable).mockReturnValue(false)
-    expect((await submit()).json()).toEqual({ status: 'captured' })
+    expect((await submitFront()).json()).toEqual({ status: 'captured' })
     expect(await evaluateSignupVerification(u.id)).toBe('review')
     expect((await attempts(u.id))[0]).toMatchObject({ status: 'review', error: 'engine_unavailable' })
     expect((await userRow(u.id)).face_verification_required_at).toBeNull()
   })
 
   describe('evaluation after photos', () => {
-    async function captured(deg = { front: 0, left: 20, right: 25 }) {
+    async function captured() {
       const u = await signupUser()
-      engineReturns(...goodSelfieFaces(deg))
-      await submit()
+      engineReturns(...goodFrontFace())
+      await submitFront()
       return u
     }
     async function addPhoto(userId: string, position: number) {
@@ -442,7 +455,9 @@ describe('signup step', () => {
     })
 
     it('self_inconsistent stays in review even with a good match, and is not re-evaluated', async () => {
-      const u = await captured({ front: 0, left: 20, right: 85 })
+      // Only three-selfie attempts from before the single selfie carry this.
+      const u = await captured()
+      await sql`update face_verifications set error = 'self_inconsistent', self_consistency = 0.05 where user_id = ${u.id}`
       await addPhoto(u.id, 0)
       engineReturns([face({ deg: 0 })])
       expect(await evaluateSignupVerification(u.id)).toBe('review')
@@ -613,8 +628,8 @@ describe('POST /face-verification (voluntary, source self)', () => {
 
   it('clear match → passed: verified, never required', async () => {
     const u = await plainUser()
-    engineReturns(...goodSelfieFaces(), [face({ deg: 5 })])
-    const res = await submit()
+    engineReturns(...goodFrontFace(), [face({ deg: 5 })])
+    const res = await submitFront()
     expect(res.statusCode).toBe(200)
     expect(res.json()).toEqual({ status: 'passed' })
     expect((await attempts(u.id))[0]).toMatchObject({ status: 'passed', source: 'self', error: null })
@@ -624,22 +639,22 @@ describe('POST /face-verification (voluntary, source self)', () => {
     expect((await me()).faceVerification).toBe('verified')
     expect((await status()).json()).toMatchObject({ required: false, state: 'none', verified: true })
     // Verified now → nothing more to do.
-    const again = await submit()
+    const again = await submitFront()
     expect(again.statusCode).toBe(409)
     expect(again.json()).toEqual({ error: 'not_required' })
   })
 
   it('weak match → review: not blocked, state review, a second submit is 409 already_in_review', async () => {
     const u = await plainUser()
-    engineReturns(...goodSelfieFaces(), [face({ deg: 80 })])
-    expect((await submit()).json()).toEqual({ status: 'review' })
+    engineReturns(...goodFrontFace(), [face({ deg: 80 })])
+    expect((await submitFront()).json()).toEqual({ status: 'review' })
     expect((await attempts(u.id))[0]).toMatchObject({ status: 'review', source: 'self', decided_at: null })
     expect((await userRow(u.id)).face_verification_required_at).toBeNull()
     expect((await app.inject({ method: 'GET', url: '/discovery', headers: AUTH })).statusCode).toBe(200)
     expect((await me()).faceVerification).toBe('review')
     expect((await status()).json()).toMatchObject({ required: false, state: 'none', verified: false })
 
-    const again = await submit()
+    const again = await submitFront()
     expect(again.statusCode).toBe(409)
     expect(again.json()).toEqual({ error: 'already_in_review' })
     expect(await attempts(u.id)).toHaveLength(1)
@@ -648,21 +663,21 @@ describe('POST /face-verification (voluntary, source self)', () => {
   it('409 already_in_review also for an undecided signup review', async () => {
     const u = await plainUser()
     await insertRow('face_verifications', { user_id: u.id, status: 'review', source: 'signup' })
-    expect((await submit()).json()).toEqual({ error: 'already_in_review' })
+    expect((await submitFront()).json()).toEqual({ error: 'already_in_review' })
   })
 
   it('verified before, every photo from then replaced → can verify again', async () => {
     const u = await plainUser()
     await sql`update users set face_verified_at = now() - interval '1 day' where id = ${u.id}`
-    engineReturns(...goodSelfieFaces(), [face({ deg: 5 })])
-    expect((await submit()).json()).toEqual({ status: 'passed' })
+    engineReturns(...goodFrontFace(), [face({ deg: 5 })])
+    expect((await submitFront()).json()).toEqual({ status: 'passed' })
     expect((await me()).faceVerification).toBe('verified')
   })
 
   it('clear mismatch → photo_required: paused + photos removed; the new own photo is compared with the kept selfie', async () => {
     const u = await plainUser()
-    engineReturns(...goodSelfieFaces(), [face({ deg: 95 })])
-    expect((await submit()).json()).toEqual({ status: 'photo_required' })
+    engineReturns(...goodFrontFace(), [face({ deg: 95 })])
+    expect((await submitFront()).json()).toEqual({ status: 'photo_required' })
     const [a] = await attempts(u.id)
     expect(a).toMatchObject({ status: 'pending_photos', source: 'self', error: 'profile_mismatch', decided_at: null })
     expect(a.ref_embedding).toHaveLength(512)
@@ -686,7 +701,7 @@ describe('POST /face-verification (voluntary, source self)', () => {
   it('engine unavailable → review (source self), not blocked', async () => {
     const u = await plainUser()
     vi.mocked(faceEngineAvailable).mockReturnValue(false)
-    expect((await submit()).json()).toEqual({ status: 'review' })
+    expect((await submitFront()).json()).toEqual({ status: 'review' })
     expect((await attempts(u.id))[0]).toMatchObject({ status: 'review', source: 'self', error: 'engine_unavailable' })
     expect((await userRow(u.id)).face_verification_required_at).toBeNull()
   })
@@ -694,6 +709,6 @@ describe('POST /face-verification (voluntary, source self)', () => {
   it('an unfinished signup with the setting off is still not_required', async () => {
     authAs(await createUser({ age: 0 }))
     await sql`update moderation_config set face_verify_signup = false`
-    expect((await submit()).json()).toEqual({ error: 'not_required' })
+    expect((await submitFront()).json()).toEqual({ error: 'not_required' })
   })
 })

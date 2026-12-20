@@ -18,7 +18,8 @@ export async function faceVerificationRoutes(app: FastifyInstance) {
     }
   })
 
-  // Body { front, left, right }: base64 JPEG/PNG/WebP (data: prefix optional).
+  // Body { front } — plus { left, right } for the admin-required check: base64
+  // JPEG/PNG/WebP (data: prefix optional).
   app.post('/face-verification', {
     bodyLimit: BODY_LIMIT,
     config: { rateLimit: { max: 10, timeWindow: '1 hour' } },

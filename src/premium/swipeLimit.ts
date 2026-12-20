@@ -1,21 +1,35 @@
 import { sql } from '../db.js'
 import { isPremiumEnabled, isPremiumActive } from './service.js'
 
-// Free users whose preference includes women get SWIPE_LIMIT swipes (likes AND
-// passes) per 4-hour window; the window starts at their first counted swipe and
-// fully refills when it ends. Everyone else — people seeking only men, premium
-// members, and everyone while the premium toggle is off — is unlimited.
-// The cohort is keyed on looking_for, not gender: gender is self-declared and
-// editable, so exempting nonbinary let a free man lift every limit by
-// switching gender while still seeing women.
+// Every free user (any gender, any preference) gets a swipe allowance (likes
+// AND passes) per 4-hour window — SWIPE_LIMIT_WOMEN for women, SWIPE_LIMIT for
+// everyone else; the window starts at their first counted swipe
+// and fully refills when it ends. Premium members and everyone while the
+// premium toggle is off are unlimited. (Until 2026-12-20 only people seeking
+// women were limited; women seeking men were exempt.)
 export const SWIPE_LIMIT = 10
+export const SWIPE_LIMIT_WOMEN = 20
+
+/** The per-window allowance for this gender (gender is locked after signup). */
+export function swipeLimitFor(gender: string | null): number {
+  return gender === 'woman' ? SWIPE_LIMIT_WOMEN : SWIPE_LIMIT
+}
 export const SWIPE_WINDOW_MS = 4 * 60 * 60 * 1000
 
 const SEEKS_WOMEN = ['women', 'both', 'everyone']
 
-export function swipeLimitApplies(gender: string | null, lookingFor: string | null): boolean {
+// The paying cohort for the CHAT gates (chatLimit / directChatLimit): anyone
+// whose preference includes women. Keyed on looking_for, not gender: gender is
+// self-declared, so exempting nonbinary let a free man lift the limit by
+// switching gender while still seeing women.
+export function seeksWomenCohort(gender: string | null, lookingFor: string | null): boolean {
   if (!gender) return false
   return SEEKS_WOMEN.includes(lookingFor ?? '')
+}
+
+// The swipe limit covers everyone with a profile.
+export function swipeLimitApplies(gender: string | null, _lookingFor: string | null): boolean {
+  return !!gender
 }
 
 export interface SwipeWindow {
@@ -27,7 +41,7 @@ export interface SwipeWindow {
   remaining?: number
 }
 
-export function evaluateSwipeWindow(startedAt: string | null, count: number, nowMs = Date.now()): SwipeWindow {
+export function evaluateSwipeWindow(startedAt: string | null, count: number, nowMs = Date.now(), limit = SWIPE_LIMIT): SwipeWindow {
   const startMs = startedAt ? new Date(startedAt).getTime() : 0
   if (!startedAt || nowMs >= startMs + SWIPE_WINDOW_MS) {
     return {
@@ -35,12 +49,12 @@ export function evaluateSwipeWindow(startedAt: string | null, count: number, now
       resetAt: new Date(nowMs + SWIPE_WINDOW_MS).toISOString(),
       nextStartedAt: new Date(nowMs).toISOString(),
       nextCount: 1,
-      remaining: SWIPE_LIMIT - 1,
+      remaining: limit - 1,
     }
   }
   const resetAt = new Date(startMs + SWIPE_WINDOW_MS).toISOString()
-  if (count >= SWIPE_LIMIT) return { blocked: true, resetAt }
-  return { blocked: false, resetAt, nextStartedAt: startedAt, nextCount: count + 1, remaining: SWIPE_LIMIT - (count + 1) }
+  if (count >= limit) return { blocked: true, resetAt }
+  return { blocked: false, resetAt, nextStartedAt: startedAt, nextCount: count + 1, remaining: limit - (count + 1) }
 }
 
 type WindowRow = {
@@ -154,7 +168,8 @@ export async function checkAndCountSwipe(userId: string, nowMs = Date.now()): Pr
   const me = await loadLimitedUser(userId, nowMs)
   if (!me) return { blocked: false, swipeLimit: null }
 
-  const w = evaluateSwipeWindow(me.swipe_window_started_at ?? null, me.swipe_window_count ?? 0, nowMs)
+  const limit = swipeLimitFor(me.gender)
+  const w = evaluateSwipeWindow(me.swipe_window_started_at ?? null, me.swipe_window_count ?? 0, nowMs, limit)
   if (w.blocked) return consumeBonusOrBlock(userId, me.bonus_swipes ?? 0, w.resetAt)
 
   const first = await guardedWindowUpdate(userId, me.swipe_window_count ?? 0, w)
@@ -168,7 +183,7 @@ export async function checkAndCountSwipe(userId: string, nowMs = Date.now()): Pr
   const retryRow = await readWindowRow(userId)
   if (!retryRow) return { blocked: false, swipeLimit: null }
 
-  const retryW = evaluateSwipeWindow(retryRow.swipe_window_started_at ?? null, retryRow.swipe_window_count ?? 0, nowMs)
+  const retryW = evaluateSwipeWindow(retryRow.swipe_window_started_at ?? null, retryRow.swipe_window_count ?? 0, nowMs, limit)
   if (retryW.blocked) return consumeBonusOrBlock(userId, retryRow.bonus_swipes ?? 0, retryW.resetAt)
 
   const second = await guardedWindowUpdate(userId, retryRow.swipe_window_count ?? 0, retryW)
@@ -182,7 +197,7 @@ export async function checkAndCountSwipe(userId: string, nowMs = Date.now()): Pr
 export async function getSwipeLimitStatus(userId: string, nowMs = Date.now()): Promise<{ limited: boolean; resetAt: string | null }> {
   const me = await loadLimitedUser(userId, nowMs)
   if (!me) return { limited: false, resetAt: null }
-  const w = evaluateSwipeWindow(me.swipe_window_started_at ?? null, me.swipe_window_count ?? 0, nowMs)
+  const w = evaluateSwipeWindow(me.swipe_window_started_at ?? null, me.swipe_window_count ?? 0, nowMs, swipeLimitFor(me.gender))
   if (!w.blocked) return { limited: false, resetAt: null }
   if ((me.bonus_swipes ?? 0) > 0) return { limited: false, resetAt: null }
   return { limited: true, resetAt: w.resetAt }

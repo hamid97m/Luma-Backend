@@ -8,8 +8,8 @@ vi.mock('../src/premium/service.js', async (importOriginal) => {
 
 import { isPremiumEnabled } from '../src/premium/service.js'
 import {
-  SWIPE_LIMIT, SWIPE_WINDOW_MS,
-  swipeLimitApplies, evaluateSwipeWindow, checkAndCountSwipe, getSwipeLimitStatus,
+  SWIPE_LIMIT, SWIPE_LIMIT_WOMEN, SWIPE_WINDOW_MS, swipeLimitFor,
+  swipeLimitApplies, seeksWomenCohort, evaluateSwipeWindow, checkAndCountSwipe, getSwipeLimitStatus,
 } from '../src/premium/swipeLimit.js'
 import { resetDb, createUser, sql } from './helpers/db.js'
 import { usersUpdateFault, clearUsersUpdateFault } from './helpers/swipeLimit.js'
@@ -18,25 +18,32 @@ const NOW = new Date('2026-08-07T12:00:00Z').getTime()
 const iso = (ms: number) => new Date(ms).toISOString()
 
 describe('swipeLimitApplies', () => {
-  it('applies to men and women whose preference includes women', () => {
-    expect(swipeLimitApplies('man', 'women')).toBe(true)
-    expect(swipeLimitApplies('man', 'both')).toBe(true)
-    expect(swipeLimitApplies('man', 'everyone')).toBe(true)
-    expect(swipeLimitApplies('woman', 'women')).toBe(true)
-    expect(swipeLimitApplies('woman', 'both')).toBe(true)
-    expect(swipeLimitApplies('woman', 'everyone')).toBe(true)
+  it('applies to every gender and preference, including women seeking men', () => {
+    for (const g of ['man', 'woman', 'nonbinary'])
+      for (const l of ['men', 'women', 'both', 'everyone', null])
+        expect(swipeLimitApplies(g, l)).toBe(true)
   })
-  it('applies to nonbinary users seeking women (gender flip must not lift the limit)', () => {
-    expect(swipeLimitApplies('nonbinary', 'women')).toBe(true)
-    expect(swipeLimitApplies('nonbinary', 'both')).toBe(true)
-    expect(swipeLimitApplies('nonbinary', 'everyone')).toBe(true)
-  })
-  it('exempts everyone else', () => {
-    expect(swipeLimitApplies('man', 'men')).toBe(false)
-    expect(swipeLimitApplies('woman', 'men')).toBe(false)
-    expect(swipeLimitApplies('nonbinary', 'men')).toBe(false)
+  it('exempts a user with no gender (unfinished profile)', () => {
     expect(swipeLimitApplies(null, 'women')).toBe(false)
-    expect(swipeLimitApplies('man', null)).toBe(false)
+  })
+})
+
+describe('swipeLimitFor', () => {
+  it('gives women 20 and everyone else 10', () => {
+    expect(SWIPE_LIMIT_WOMEN).toBe(20)
+    expect(swipeLimitFor('woman')).toBe(SWIPE_LIMIT_WOMEN)
+    expect(swipeLimitFor('man')).toBe(SWIPE_LIMIT)
+    expect(swipeLimitFor('nonbinary')).toBe(SWIPE_LIMIT)
+  })
+})
+
+describe('seeksWomenCohort (chat gates)', () => {
+  it('still keys on looking_for including women', () => {
+    expect(seeksWomenCohort('man', 'women')).toBe(true)
+    expect(seeksWomenCohort('nonbinary', 'both')).toBe(true)
+    expect(seeksWomenCohort('woman', 'men')).toBe(false)
+    expect(seeksWomenCohort('man', 'men')).toBe(false)
+    expect(seeksWomenCohort(null, 'women')).toBe(false)
   })
 })
 
@@ -146,10 +153,21 @@ describe('checkAndCountSwipe', () => {
     expect(await checkAndCountSwipe(u.id, NOW)).toEqual({ blocked: false, swipeLimit: null })
   })
 
-  it('is exempt for a woman seeking only men (never touches the toggle)', async () => {
+  it('limits a free woman seeking only men too, with the women allowance', async () => {
     const u = await createUser({ ...LIMITED_USER, gender: 'woman', looking_for: 'men' })
-    expect(await checkAndCountSwipe(u.id, NOW)).toEqual({ blocked: false, swipeLimit: null })
-    expect(isPremiumEnabled).not.toHaveBeenCalled()
+    vi.mocked(isPremiumEnabled).mockResolvedValue(true)
+    const r = await checkAndCountSwipe(u.id, NOW)
+    expect(r.blocked).toBe(false)
+    expect(r.blocked === false && r.swipeLimit?.remaining).toBe(SWIPE_LIMIT_WOMEN - 1)
+  })
+
+  it('lets a woman past the men allowance but blocks her at the women allowance', async () => {
+    vi.mocked(isPremiumEnabled).mockResolvedValue(true)
+    const start = iso(NOW - 60_000)
+    const past = await createUser({ ...LIMITED_USER, gender: 'woman', looking_for: 'men', swipe_window_started_at: start, swipe_window_count: SWIPE_LIMIT })
+    expect((await checkAndCountSwipe(past.id, NOW)).blocked).toBe(false)
+    const full = await createUser({ ...LIMITED_USER, gender: 'woman', looking_for: 'men', swipe_window_started_at: start, swipe_window_count: SWIPE_LIMIT_WOMEN })
+    expect(await checkAndCountSwipe(full.id, NOW)).toEqual({ blocked: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
   })
 
   it('fails open when the user select errors (malformed id)', async () => {
@@ -220,14 +238,20 @@ describe('getSwipeLimitStatus', () => {
     expect(await getSwipeLimitStatus(u.id, NOW)).toEqual({ limited: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
   })
 
-  it('reports not limited mid-window and for exempt users, and never counts', async () => {
+  it('reports not limited mid-window and for premium users, and never counts', async () => {
     const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: 3 })
     vi.mocked(isPremiumEnabled).mockResolvedValue(true)
     expect(await getSwipeLimitStatus(u.id, NOW)).toEqual({ limited: false, resetAt: null })
     expect((await windowOf(u.id)).swipe_window_count).toBe(3)
 
-    const w = await createUser({ ...LIMITED_USER, gender: 'woman', looking_for: 'men' })
-    expect(await getSwipeLimitStatus(w.id, NOW)).toEqual({ limited: false, resetAt: null })
+    const p = await createUser({ ...LIMITED_USER, premium_until: iso(NOW + 60_000), swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: SWIPE_LIMIT })
+    expect(await getSwipeLimitStatus(p.id, NOW)).toEqual({ limited: false, resetAt: null })
+  })
+
+  it('reports a free woman seeking men as limited once she uses up the window', async () => {
+    const w = await createUser({ ...LIMITED_USER, gender: 'woman', looking_for: 'men', swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: SWIPE_LIMIT_WOMEN })
+    vi.mocked(isPremiumEnabled).mockResolvedValue(true)
+    expect(await getSwipeLimitStatus(w.id, NOW)).toEqual({ limited: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
   })
 
   it('fails open on db error (malformed id)', async () => {

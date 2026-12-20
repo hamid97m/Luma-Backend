@@ -1,6 +1,6 @@
 import { sql } from '../db.js'
 import { isPremiumEnabled, isPremiumActive } from './service.js'
-import { swipeLimitApplies } from './swipeLimit.js'
+import { seeksWomenCohort } from './swipeLimit.js'
 
 // Premium members of the paying cohort (anyone whose preference includes
 // women) may START up to DIRECT_CHAT_LIMIT direct chats (chatting without a
@@ -10,9 +10,9 @@ import { swipeLimitApplies } from './swipeLimit.js'
 export const DIRECT_CHAT_LIMIT = 3
 export const DIRECT_CHAT_WINDOW_MS = 24 * 60 * 60 * 1000
 
-// Reuse the swipe cohort so the free-tier gates stay in lockstep.
+// The seeks-women cohort (the swipe limit now covers everyone).
 export function directChatLimitApplies(gender: string | null, lookingFor: string | null): boolean {
-  return swipeLimitApplies(gender, lookingFor)
+  return seeksWomenCohort(gender, lookingFor)
 }
 
 export interface DirectChatWindow {

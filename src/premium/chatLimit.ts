@@ -1,6 +1,6 @@
 import { sql } from '../db.js'
 import { isPremiumEnabled, isPremiumActive } from './service.js'
-import { swipeLimitApplies } from './swipeLimit.js'
+import { seeksWomenCohort } from './swipeLimit.js'
 
 // A free user in the paying cohort (anyone whose preference includes women)
 // may chat with FREE_CHAT_LIMIT distinct people for free; a "chat" is
@@ -11,12 +11,12 @@ import { swipeLimitApplies } from './swipeLimit.js'
 // unlimited. Reading is never gated (this only guards sending).
 export const FREE_CHAT_LIMIT = 2
 
-// Reuse the swipe-limit cohort so the two free-tier gates stay in lockstep.
-// Wrapped (not re-exported) so this module doesn't touch swipeLimitApplies at
+// The seeks-women cohort (no longer the swipe cohort, which is everyone).
+// Wrapped (not re-exported) so this module doesn't touch seeksWomenCohort at
 // load time — suites that partially mock swipeLimit.js would otherwise crash on
 // import via the server's route graph.
 export function chatLimitApplies(gender: string | null, lookingFor: string | null): boolean {
-  return swipeLimitApplies(gender, lookingFor)
+  return seeksWomenCohort(gender, lookingFor)
 }
 
 export interface ChatGateContext {

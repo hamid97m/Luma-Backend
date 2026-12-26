@@ -29,6 +29,7 @@ import { supportRoutes } from './routes/support.js'
 import { referralRoutes } from './routes/referrals.js'
 import { asksRoutes } from './routes/asks.js'
 import { signupEventsRoutes } from './routes/signupEvents.js'
+import { paywallEventsRoutes } from './routes/paywallEvents.js'
 import { adminRoutes } from './routes/admin/index.js'
 import { tonpaysWebhookRoutes } from './routes/tonpaysWebhook.js'
 import { mediaRoutes } from './routes/media.js'
@@ -251,6 +252,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(referralRoutes)
   await app.register(asksRoutes)
   await app.register(signupEventsRoutes)
+  await app.register(paywallEventsRoutes)
   await app.register(faceVerificationRoutes)
   await app.register(adminRoutes, { prefix: '/admin' })
   await app.register(tonpaysWebhookRoutes)

@@ -9,9 +9,16 @@ import { isPremiumEnabled, isPremiumActive } from './service.js'
 // women were limited; women seeking men were exempt.)
 export const SWIPE_LIMIT = 10
 export const SWIPE_LIMIT_WOMEN = 20
+// A new member's first day: most men hit 10 swipes in their first minutes,
+// before any like or match, and 4 of 5 never came back (2026-12-25 data).
+// The larger allowance lets them reach a first result before the limit.
+export const SWIPE_LIMIT_FIRST_DAY = 30
+export const FIRST_DAY_MS = 24 * 60 * 60 * 1000
 
-/** The per-window allowance for this gender (gender is locked after signup). */
-export function swipeLimitFor(gender: string | null): number {
+/** The per-window allowance for this gender (gender is locked after signup);
+ *  an account less than a day old gets the first-day allowance. */
+export function swipeLimitFor(gender: string | null, createdAt?: string | Date | null, nowMs = Date.now()): number {
+  if (createdAt && nowMs - new Date(createdAt).getTime() < FIRST_DAY_MS) return SWIPE_LIMIT_FIRST_DAY
   return gender === 'woman' ? SWIPE_LIMIT_WOMEN : SWIPE_LIMIT
 }
 export const SWIPE_WINDOW_MS = 4 * 60 * 60 * 1000
@@ -61,6 +68,7 @@ type WindowRow = {
   gender: string | null
   looking_for: string | null
   premium_until: string | null
+  created_at: string | Date | null
   swipe_window_started_at: string | null
   swipe_window_count: number | null
   bonus_swipes: number | null
@@ -71,7 +79,7 @@ type WindowRow = {
 async function readWindowRow(userId: string): Promise<WindowRow | null> {
   try {
     const [row] = await sql<WindowRow[]>`
-      select gender, looking_for, premium_until, swipe_window_started_at, swipe_window_count, bonus_swipes
+      select gender, looking_for, premium_until, created_at, swipe_window_started_at, swipe_window_count, bonus_swipes
       from users where id = ${userId}`
     return row ?? null
   } catch {
@@ -168,7 +176,7 @@ export async function checkAndCountSwipe(userId: string, nowMs = Date.now()): Pr
   const me = await loadLimitedUser(userId, nowMs)
   if (!me) return { blocked: false, swipeLimit: null }
 
-  const limit = swipeLimitFor(me.gender)
+  const limit = swipeLimitFor(me.gender, me.created_at, nowMs)
   const w = evaluateSwipeWindow(me.swipe_window_started_at ?? null, me.swipe_window_count ?? 0, nowMs, limit)
   if (w.blocked) return consumeBonusOrBlock(userId, me.bonus_swipes ?? 0, w.resetAt)
 
@@ -194,11 +202,15 @@ export async function checkAndCountSwipe(userId: string, nowMs = Date.now()): Pr
 }
 
 /** Read-only status for GET /discovery (never counts). */
-export async function getSwipeLimitStatus(userId: string, nowMs = Date.now()): Promise<{ limited: boolean; resetAt: string | null }> {
+export async function getSwipeLimitStatus(
+  userId: string, nowMs = Date.now(),
+): Promise<{ limited: boolean; resetAt: string | null; limit?: number }> {
   const me = await loadLimitedUser(userId, nowMs)
   if (!me) return { limited: false, resetAt: null }
-  const w = evaluateSwipeWindow(me.swipe_window_started_at ?? null, me.swipe_window_count ?? 0, nowMs, swipeLimitFor(me.gender))
-  if (!w.blocked) return { limited: false, resetAt: null }
-  if ((me.bonus_swipes ?? 0) > 0) return { limited: false, resetAt: null }
-  return { limited: true, resetAt: w.resetAt }
+  // `limit` is what the limit screen quotes ("your N swipes").
+  const limit = swipeLimitFor(me.gender, me.created_at, nowMs)
+  const w = evaluateSwipeWindow(me.swipe_window_started_at ?? null, me.swipe_window_count ?? 0, nowMs, limit)
+  if (!w.blocked) return { limited: false, resetAt: null, limit }
+  if ((me.bonus_swipes ?? 0) > 0) return { limited: false, resetAt: null, limit }
+  return { limited: true, resetAt: w.resetAt, limit }
 }

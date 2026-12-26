@@ -18,6 +18,8 @@ const RESET_AT = iso(NOW - 60_000 + SWIPE_WINDOW_MS)
 
 const LIMITED_USER = {
   gender: 'man', looking_for: 'women', premium_until: null,
+  // Past the first day, whose allowance is larger.
+  created_at: '2026-01-01T00:00:00Z',
   swipe_window_started_at: start, swipe_window_count: SWIPE_LIMIT,
 }
 
@@ -100,7 +102,7 @@ describe('checkAndCountSwipe — bonus swipes', () => {
 describe('getSwipeLimitStatus — bonus swipes', () => {
   it('is not limited when the window is exhausted but bonus swipes remain', async () => {
     const u = await createUser({ ...LIMITED_USER, bonus_swipes: 1 })
-    expect(await getSwipeLimitStatus(u.id, NOW)).toEqual({ limited: false, resetAt: null })
+    expect(await getSwipeLimitStatus(u.id, NOW)).toMatchObject({ limited: false, resetAt: null })
     expect((await rowOf(u.id)).bonus_swipes).toBe(1)
   })
 })

@@ -23,7 +23,7 @@ describe('POST /swipes — swipe limit', () => {
   beforeEach(async () => {
     await resetDb()
     app = await buildApp()
-    me = await createUser({ name: 'Ali' })
+    me = await createUser({ name: 'Ali', created_at: '2026-01-01T00:00:00Z' })
     // A sentinel (telegram_id < 0) target, so the like-DM lookup short-circuits.
     target = await createUser({ name: 'Sara', gender: 'woman', looking_for: 'men', telegram_id: -1 })
     authAs(me)

@@ -8,7 +8,7 @@ vi.mock('../src/premium/service.js', async (importOriginal) => {
 
 import { isPremiumEnabled } from '../src/premium/service.js'
 import {
-  SWIPE_LIMIT, SWIPE_LIMIT_WOMEN, SWIPE_WINDOW_MS, swipeLimitFor,
+  SWIPE_LIMIT, SWIPE_LIMIT_WOMEN, SWIPE_LIMIT_FIRST_DAY, FIRST_DAY_MS, SWIPE_WINDOW_MS, swipeLimitFor,
   swipeLimitApplies, seeksWomenCohort, evaluateSwipeWindow, checkAndCountSwipe, getSwipeLimitStatus,
 } from '../src/premium/swipeLimit.js'
 import { resetDb, createUser, sql } from './helpers/db.js'
@@ -34,6 +34,14 @@ describe('swipeLimitFor', () => {
     expect(swipeLimitFor('woman')).toBe(SWIPE_LIMIT_WOMEN)
     expect(swipeLimitFor('man')).toBe(SWIPE_LIMIT)
     expect(swipeLimitFor('nonbinary')).toBe(SWIPE_LIMIT)
+  })
+  it('gives an account less than a day old the first-day allowance', () => {
+    expect(SWIPE_LIMIT_FIRST_DAY).toBe(30)
+    expect(swipeLimitFor('man', iso(NOW - FIRST_DAY_MS + 1000), NOW)).toBe(SWIPE_LIMIT_FIRST_DAY)
+    expect(swipeLimitFor('woman', new Date(NOW - 60_000), NOW)).toBe(SWIPE_LIMIT_FIRST_DAY)
+    expect(swipeLimitFor('man', iso(NOW - FIRST_DAY_MS), NOW)).toBe(SWIPE_LIMIT)
+    expect(swipeLimitFor('woman', iso(NOW - FIRST_DAY_MS), NOW)).toBe(SWIPE_LIMIT_WOMEN)
+    expect(swipeLimitFor('man', null, NOW)).toBe(SWIPE_LIMIT)
   })
 })
 
@@ -93,6 +101,8 @@ describe('evaluateSwipeWindow', () => {
 
 const LIMITED_USER = {
   gender: 'man', looking_for: 'women', premium_until: null,
+  // Past the first day, whose allowance is larger.
+  created_at: '2026-01-01T00:00:00Z',
   swipe_window_started_at: null, swipe_window_count: 0,
 }
 
@@ -231,30 +241,48 @@ describe('checkAndCountSwipe', () => {
   })
 })
 
+describe('first-day allowance', () => {
+  it('lets a new member swipe past the usual limit, up to the first-day one', async () => {
+    const start = iso(NOW - 60_000)
+    const fresh = { ...LIMITED_USER, created_at: iso(NOW - 3_600_000), swipe_window_started_at: start }
+    const mid = await createUser({ ...fresh, swipe_window_count: SWIPE_LIMIT })
+    expect(await checkAndCountSwipe(mid.id, NOW)).toMatchObject({ blocked: false, swipeLimit: { remaining: SWIPE_LIMIT_FIRST_DAY - SWIPE_LIMIT - 1 } })
+    const full = await createUser({ ...fresh, swipe_window_count: SWIPE_LIMIT_FIRST_DAY })
+    expect(await checkAndCountSwipe(full.id, NOW)).toMatchObject({ blocked: true })
+  })
+
+  it('reports the member\'s own limit for the limit screen', async () => {
+    const fresh = await createUser({ ...LIMITED_USER, created_at: iso(NOW - 3_600_000) })
+    expect(await getSwipeLimitStatus(fresh.id, NOW)).toEqual({ limited: false, resetAt: null, limit: SWIPE_LIMIT_FIRST_DAY })
+    const old = await createUser(LIMITED_USER)
+    expect(await getSwipeLimitStatus(old.id, NOW)).toEqual({ limited: false, resetAt: null, limit: SWIPE_LIMIT })
+  })
+})
+
 describe('getSwipeLimitStatus', () => {
   it('reports limited with resetAt when the window is exhausted', async () => {
     const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: SWIPE_LIMIT })
     vi.mocked(isPremiumEnabled).mockResolvedValue(true)
-    expect(await getSwipeLimitStatus(u.id, NOW)).toEqual({ limited: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
+    expect(await getSwipeLimitStatus(u.id, NOW)).toMatchObject({ limited: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
   })
 
   it('reports not limited mid-window and for premium users, and never counts', async () => {
     const u = await createUser({ ...LIMITED_USER, swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: 3 })
     vi.mocked(isPremiumEnabled).mockResolvedValue(true)
-    expect(await getSwipeLimitStatus(u.id, NOW)).toEqual({ limited: false, resetAt: null })
+    expect(await getSwipeLimitStatus(u.id, NOW)).toMatchObject({ limited: false, resetAt: null })
     expect((await windowOf(u.id)).swipe_window_count).toBe(3)
 
     const p = await createUser({ ...LIMITED_USER, premium_until: iso(NOW + 60_000), swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: SWIPE_LIMIT })
-    expect(await getSwipeLimitStatus(p.id, NOW)).toEqual({ limited: false, resetAt: null })
+    expect(await getSwipeLimitStatus(p.id, NOW)).toMatchObject({ limited: false, resetAt: null })
   })
 
   it('reports a free woman seeking men as limited once she uses up the window', async () => {
     const w = await createUser({ ...LIMITED_USER, gender: 'woman', looking_for: 'men', swipe_window_started_at: iso(NOW - 60_000), swipe_window_count: SWIPE_LIMIT_WOMEN })
     vi.mocked(isPremiumEnabled).mockResolvedValue(true)
-    expect(await getSwipeLimitStatus(w.id, NOW)).toEqual({ limited: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
+    expect(await getSwipeLimitStatus(w.id, NOW)).toMatchObject({ limited: true, resetAt: iso(NOW - 60_000 + SWIPE_WINDOW_MS) })
   })
 
   it('fails open on db error (malformed id)', async () => {
-    expect(await getSwipeLimitStatus('u1', NOW)).toEqual({ limited: false, resetAt: null })
+    expect(await getSwipeLimitStatus('u1', NOW)).toMatchObject({ limited: false, resetAt: null })
   })
 })

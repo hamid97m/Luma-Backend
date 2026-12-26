@@ -34,6 +34,10 @@ export const en = {
     matchWithQuestion: (name: string, question: string) =>
       `${name} liked you back and asks:\n“${question}”\nOpen Luma and answer ❤️`,
     newLike: (name: string) => `${name} liked you 💛 — open Luma to see`,
+    pauseReminder: 'Your profile is still hidden 🙈 Add one clear photo of your own face to be seen again. It only takes a few seconds.',
+    winbackUnread: (n: number) => `You have ${n} unread ${n === 1 ? 'message' : 'messages'} 💬 Come and reply`,
+    winbackMatches: (n: number) => `${n} ${n === 1 ? 'match is' : 'matches are'} waiting for you to say hello 💛`,
+    likesDigest: (names: string[]) => `${names.join(', ')} liked you 💛 Come and see who you like back`,
     newMessage: (name: string, body: string) => `New message from ${name}\n${body}`,
     giftIntro: (name: string, emoji: string) =>
       `${name} sent you a gift ${emoji} — open Luma to see who!`,
@@ -58,6 +62,10 @@ export const en = {
       referralQualified: 'Invite accepted',
       referralReward: 'Reward unlocked 🎉',
       premiumPurchased: 'Premium is active ⭐',
+      likesDigest: 'Today\'s likes 💛',
+      pauseReminder: 'Your profile is still hidden',
+      winbackUnread: 'You have unread messages 💬',
+      winbackMatches: 'Your matches are waiting 💛',
       accountPaused: 'Profile hidden',
       faceVerifyRequired: 'Face verification needed',
       faceVerifyRejected: 'Face verification not accepted',

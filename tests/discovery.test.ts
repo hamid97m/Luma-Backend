@@ -54,6 +54,45 @@ describe('GET /discovery', () => {
     })
   })
 
+  describe('a woman who has not liked anyone yet', () => {
+    const man = async (name: string, over: Record<string, unknown> = {}) => {
+      const u = await createUser({ name, gender: 'man', looking_for: 'women', ...over })
+      await createPhoto(u.id, 0)
+      return u
+    }
+    const verify = (id: string) => sql`update users set face_verified_at = now() + interval '1 minute' where id = ${id}`
+
+    it('sees face-verified profiles first, and the usual order once she has liked someone', async () => {
+      const her = await viewerAs({ gender: 'woman', looking_for: 'men', geo_city: 'tehran', geo_country: 'IR' })
+      // Unverified men in her city would normally come before a verified man elsewhere.
+      for (let i = 0; i < 6; i++) await man(`near${i}`, { geo_city: 'tehran', geo_country: 'IR' })
+      const far = await man('farVerified', { geo_city: 'shiraz', geo_country: 'IR' })
+      const near = await man('nearVerified', { geo_city: 'tehran', geo_country: 'IR' })
+      await verify(far.id); await verify(near.id)
+
+      const first = (await discover()).profiles.map((p) => p.name)
+      expect(first.slice(0, 2)).toEqual(['nearVerified', 'farVerified'])
+
+      await like(her, await man('someone'))
+      const later = (await discover()).profiles.map((p) => p.name)
+      expect(later.indexOf('farVerified')).toBeGreaterThan(5)
+    })
+
+    it('does not reorder for a man', async () => {
+      await viewerAs({ geo_city: 'tehran', geo_country: 'IR' })
+      const woman = async (name: string, over: Record<string, unknown> = {}) => {
+        const u = await createUser({ name, gender: 'woman', looking_for: 'men', ...over })
+        await createPhoto(u.id, 0)
+        return u
+      }
+      for (let i = 0; i < 6; i++) await woman(`near${i}`, { geo_city: 'tehran', geo_country: 'IR' })
+      const far = await woman('farVerified', { geo_city: 'shiraz', geo_country: 'IR' })
+      await sql`update users set face_verified_at = now() + interval '1 minute' where id = ${far.id}`
+      const order = (await discover()).profiles.map((p) => p.name)
+      expect(order.indexOf('farVerified')).toBe(6)
+    })
+  })
+
   it('returns profiles with photos sorted by position', async () => {
     await viewerAs()
     const sara = await createUser({

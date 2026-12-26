@@ -70,3 +70,8 @@ export function proximityRank(viewer: Ranked, p: Ranked): number {
 export function orderByProximity<T extends Ranked>(viewer: Ranked, profiles: T[]): T[] {
   return shuffle([...profiles]).sort((a, b) => proximityRank(viewer, a) - proximityRank(viewer, b))
 }
+
+/** Verified profiles first, each group keeping its order (stable). */
+export function verifiedFirst<T extends { verified?: boolean | null }>(profiles: T[]): T[] {
+  return [...profiles.filter((p) => p.verified === true), ...profiles.filter((p) => p.verified !== true)]
+}

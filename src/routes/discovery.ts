@@ -1,6 +1,6 @@
 import { FastifyInstance } from 'fastify'
 import { sql } from '../db.js'
-import { interleaveBatch, shuffle, isSameCity, orderByProximity } from '../discoveryRanking.js'
+import { interleaveBatch, shuffle, isSameCity, orderByProximity, verifiedFirst } from '../discoveryRanking.js'
 import { getSwipeLimitStatus } from '../premium/swipeLimit.js'
 import { getDirectChatStatus } from '../premium/directChatLimit.js'
 import { isPremiumActive } from '../premium/service.js'
@@ -53,6 +53,8 @@ type ViewerRow = {
   geo_city: string | null
   geo_country: string | null
   locale: string | null
+  /** The viewer has never liked anyone. */
+  no_likes_yet: boolean
 }
 
 export async function discoveryRoutes(app: FastifyInstance) {
@@ -69,7 +71,10 @@ export async function discoveryRoutes(app: FastifyInstance) {
       // Viewer's preference, gender, city/country and app language. A read error
       // answers 404 (treated as a missing viewer).
       sql<ViewerRow[]>`
-        select looking_for, gender, location, geo_city, geo_country, locale
+        select looking_for, gender, location, geo_city, geo_country, locale,
+               not exists (
+                 select 1 from swipes s where s.swiper_id = users.id and s.direction = 'like'
+               ) as no_likes_yet
         from users where id = ${userId}`
         .then(([row]) => row ?? null, () => null),
       getSwipeLimitStatus(userId),
@@ -254,10 +259,16 @@ export async function discoveryRoutes(app: FastifyInstance) {
     // Build the batch (likers boosted in so they're not crowded out), then show
     // it closest-first: same city, same country, same language, rest — random
     // within each tier, likers placed in their own tier rather than pinned.
-    const merged = orderByProximity(
+    const ordered = orderByProximity(
       viewer,
       interleaveBatch(likers, [sameCity, sameCountry, sameLanguage, rest], BATCH_SIZE, LIKER_POSITIONS),
     )
+    // A woman who has not liked anyone yet sees face-verified profiles first
+    // (closest first among them): women who give no like on their first day
+    // rarely come back, so her first cards are the most trustworthy ones.
+    const merged = viewer.gender === 'woman' && viewer.no_likes_yet === true
+      ? verifiedFirst(ordered)
+      : ordered
 
     // Seed/fake profiles come last: only when real candidates can't fill the
     // batch do we top up with seeds — the most recently active ones — appended at

@@ -34,6 +34,10 @@ export const ar = {
     matchWithQuestion: (name: string, question: string) =>
       `${name} أعجب بك أيضًا ويسألك:\n«${question}»\nافتح لوما وأجب ❤️`,
     newLike: (name: string) => `${name} أعجب بك 💛 — افتح لوما لترى`,
+    pauseReminder: 'ملفك ما زال مخفيًا 🙈 أضف صورة واضحة لوجهك ليظهر من جديد، لن يستغرق ذلك سوى ثوانٍ.',
+    winbackUnread: (n: number) => `لديك ${n} رسالة غير مقروءة 💬 بانتظار ردّك`,
+    winbackMatches: (n: number) => `${n} توافق بانتظار أن تبدئي الحديث 💛`,
+    likesDigest: (names: string[]) => `${names.join('، ')} أعجبوا بك 💛 تعالي وشاهدي من يعجبك منهم`,
     newMessage: (name: string, body: string) => `رسالة جديدة من ${name}\n${body}`,
     giftIntro: (name: string, emoji: string) =>
       `${name} أرسل لك هدية ${emoji} — افتح لوما لترى من!`,
@@ -58,6 +62,10 @@ export const ar = {
       referralQualified: 'تم قبول دعوتك',
       referralReward: 'حصلت على مكافأة 🎉',
       premiumPurchased: 'تم تفعيل بريميوم ⭐',
+      likesDigest: 'إعجابات اليوم 💛',
+      pauseReminder: 'ملفك ما زال مخفيًا',
+      winbackUnread: 'لديك رسائل غير مقروءة 💬',
+      winbackMatches: 'توافقاتك بانتظارك 💛',
       accountPaused: 'ملفك مخفي',
       faceVerifyRequired: 'مطلوب تأكيد الوجه',
       faceVerifyRejected: 'لم يتم قبول تأكيد الوجه',

@@ -35,6 +35,13 @@ export const fa = {
     matchWithQuestion: (name: string, question: string) =>
       `${name} لایکت کرد و ازت پرسیده:\n«${question}»\nلوما را باز کن و جوابش را بده ❤️`,
     newLike: (name: string) => `${name} لایکت کرد 💛 — برای دیدن، لوما را باز کن`,
+    // Reminder to a paused member (profile hidden until a new photo is uploaded).
+    pauseReminder: 'پروفایلت هنوز پنهانه 🙈 یک عکس واضح از چهرهٔ خودت بذار تا دوباره دیده بشی؛ چند ثانیه بیشتر طول نمی‌کشه.',
+    // Reminders to a woman who has been away for a few days.
+    winbackUnread: (n: number) => `${n} پیام نخونده داری 💬 منتظر جوابتن، بیا یه سر بزن`,
+    winbackMatches: (n: number) => `${n} نفر باهات مچ شدن و منتظرن سر صحبت باز بشه 💛`,
+    // A woman's daily picks from the people who liked her (2 or 3 names).
+    likesDigest: (names: string[]) => `${names.join('، ')} لایکت کردن 💛 بیا ببین کدومشون رو می‌پسندی`,
     newMessage: (name: string, body: string) => `پیام جدید از ${name}\n${body}`,
     giftIntro: (name: string, emoji: string) =>
       `${name} برایت هدیه فرستاده ${emoji} — لوما را باز کن و ببین کی!`,
@@ -59,6 +66,10 @@ export const fa = {
       referralQualified: 'دعوتت پذیرفته شد',
       referralReward: 'جایزه گرفتی 🎉',
       premiumPurchased: 'پریمیوم فعال شد ⭐',
+      likesDigest: 'لایک‌های امروزت 💛',
+      pauseReminder: 'پروفایلت هنوز پنهانه',
+      winbackUnread: 'پیام نخونده داری 💬',
+      winbackMatches: 'مچ‌هات منتظرن 💛',
       accountPaused: 'پروفایلت پنهان شد',
       faceVerifyRequired: 'تأیید چهره لازم است',
       faceVerifyRejected: 'تأیید چهره پذیرفته نشد',

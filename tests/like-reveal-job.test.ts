@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('../src/likes/reveal.js', () => ({
-  ensureDailyReveal: vi.fn().mockResolvedValue({ applies: true, swiperId: null }),
+  ensureDailyReveal: vi.fn().mockResolvedValue({ applies: true, swiperId: null, swiperIds: [] }),
 }))
 
 import { ensureDailyReveal } from '../src/likes/reveal.js'
@@ -14,7 +14,7 @@ const NOW = new Date('2026-10-07T14:30:00.000Z')
 describe('runLikeRevealJob', () => {
   beforeEach(async () => {
     await resetDb()
-    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: null })
+    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: null, swiperIds: [] })
   })
 
   const woman = (extra: Record<string, unknown> = {}) => createUser({ gender: 'woman', looking_for: 'men', ...extra })

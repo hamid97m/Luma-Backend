@@ -117,7 +117,7 @@ describe('GET /likes', () => {
   })
 
   it('shows a woman only her revealed liker', async () => {
-    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id })
+    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id, swiperIds: [man.id] })
     vi.mocked(getIncomingLiker).mockResolvedValue(M() as any)
     vi.mocked(getIncomingLikers).mockResolvedValue([
       M(),
@@ -133,7 +133,7 @@ describe('GET /likes', () => {
   })
 
   it('shows the revealed liker even when he is outside the newest 100', async () => {
-    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id })
+    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id, swiperIds: [man.id] })
     // The capped list is 100 newer likers and does not contain him.
     vi.mocked(getIncomingLikers).mockResolvedValue(
       Array.from({ length: 100 }, () => ({ ...M(), id: randomUUID(), likedAt: '2026-10-06T00:00:00.000Z' })) as any,
@@ -145,14 +145,14 @@ describe('GET /likes', () => {
   })
 
   it('shows a woman nobody when the revealed liker no longer qualifies', async () => {
-    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id })
+    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id, swiperIds: [man.id] })
     vi.mocked(getIncomingLiker).mockResolvedValue(null)
     await setup({ enabled: false, myPremiumUntil: null })
     expect((await get()).visible).toEqual([])
   })
 
   it('shows a woman nobody after today\'s reveal is spent', async () => {
-    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: null })
+    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: null, swiperIds: [] })
     vi.mocked(getIncomingLikers).mockResolvedValue([M()] as any)
     await setup({ enabled: false, myPremiumUntil: null })
     const body = await get()
@@ -184,7 +184,7 @@ describe('GET /likes/unread-count', () => {
   })
 
   it('counts only the revealed like for a woman', async () => {
-    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id })
+    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id, swiperIds: [man.id] })
     vi.mocked(getIncomingLiker).mockResolvedValue(M() as any)
     vi.mocked(getIncomingLikers).mockResolvedValue([W(), M()] as any)
     await setup({ enabled: true, myPremiumUntil: null, seenAt: null })
@@ -192,14 +192,14 @@ describe('GET /likes/unread-count', () => {
   })
 
   it('counts zero when the revealed like is older than the watermark', async () => {
-    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id })
+    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id, swiperIds: [man.id] })
     vi.mocked(getIncomingLiker).mockResolvedValue(M() as any) // likedAt 2026-08-07
     await setup({ enabled: true, myPremiumUntil: null, seenAt: '2026-08-08T00:00:00.000Z' })
     expect(await count()).toBe(0)
   })
 
   it('counts the revealed liker outside the newest 100 against the watermark', async () => {
-    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id })
+    vi.mocked(ensureDailyReveal).mockResolvedValue({ applies: true, swiperId: man.id, swiperIds: [man.id] })
     vi.mocked(getIncomingLikers).mockResolvedValue(
       Array.from({ length: 101 }, () => ({ ...M(), id: randomUUID(), likedAt: '2026-10-06T00:00:00.000Z' })) as any,
     )

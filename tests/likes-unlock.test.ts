@@ -209,23 +209,24 @@ describe('GET /likes for a woman', () => {
     return res
   }
 
-  it('shows one like and only a count + opaque tiles for the rest', async () => {
+  it('shows three likes and only a count + opaque tiles for the rest', async () => {
     for (let i = 0; i < 9; i++) await addLiker()
     await addLiker({ is_seed: true }); await addLiker({}, 0) // never teased
-    expect((await get('/likes/unread-count')).json().count).toBe(1)
+    expect((await get('/likes/unread-count')).json().count).toBe(3)
     const res = await get()
     const body = res.json()
-    expect(body.visible).toHaveLength(1)
-    expect(body.queue).toMatchObject({ lockedCount: 8, inviteEnabled: true, premiumEnabled: false, daysPerFriend: 7 })
+    expect(body.visible).toHaveLength(3)
+    expect(body.queue).toMatchObject({ lockedCount: 6, inviteEnabled: true, premiumEnabled: false, daysPerFriend: 7 })
     expect(body.queue.photos).toHaveLength(6)
     expect(body.unlockedUntil).toBeNull()
-    for (const id of likers.filter((id) => id !== body.visible[0].id)) {
+    const visibleIds = body.visible.map((v: { id: string }) => v.id)
+    for (const id of likers.filter((id) => !visibleIds.includes(id))) {
       expect(res.body).not.toContain(id)
       for (const url of body.queue.photos) {
         expect(Buffer.from(url.split('/').pop(), 'base64url').toString('latin1')).not.toContain(id)
       }
     }
-    expect(await hiddenIncomingLikerIds(her.id)).toHaveLength(10)
+    expect(await hiddenIncomingLikerIds(her.id)).toHaveLength(8)
   })
 
   it('hides the section when there is no way to unlock', async () => {
@@ -252,8 +253,8 @@ describe('GET /likes for a woman', () => {
     for (let i = 0; i < 4; i++) await addLiker()
     await sql`update users set likes_unlocked_until = now() - interval '1 minute' where id = ${her.id}`
     const body = (await get()).json()
-    expect(body.visible).toHaveLength(1)
-    expect(body.queue.lockedCount).toBe(3)
+    expect(body.visible).toHaveLength(3)
+    expect(body.queue.lockedCount).toBe(1)
   })
 
   it('men get no queue', async () => {

@@ -1,7 +1,7 @@
 import {
   notifyMatch, notifyNewLike, notifyNewMessage, notifyGiftIntro, notifyReferralQualified, notifyReferralReward,
   notifyPremiumPurchased, notifyPaused, notifyFaceVerifyRequired, notifyFaceVerifyRejected, notifyFacePhotoMismatch, notifyFakePhotoWarning, notifyPhotoRemoved, notifyTicketReply, sendBroadcastMessage,
-  notifyMessageRequest, notifyRequestAccepted, notifyLikesUnlocked,
+  notifyMessageRequest, notifyRequestAccepted, notifyLikesUnlocked, notifyLikesDigest, notifyReminder,
   referralRewardText, fakePhotoWarningText, ticketReplyText,
 } from '../bot.js'
 import { sendPushToUser, isPushConfigured, type PushPayload } from '../push/fcm.js'
@@ -152,6 +152,48 @@ export async function notifyUserLike(
     u,
     { type, title: likerName, body: stripHtml(t.notify.newLike(likerName)), ...safeLinkFields({ screen: 'likes' }) },
     () => notifyNewLike(u.telegram_id as number, likerName, localeOf(u)),
+  )
+}
+
+/** "Your profile is still hidden" for a paused member (jobs/retentionNotify). Rethrows bot errors. */
+export async function notifyUserPauseReminder(u: NotifyUser, opts: DeliverOptions = {}): Promise<'push' | 'bot' | 'none'> {
+  const t = tFor(localeOf(u))
+  return deliverToUser(
+    u,
+    { type: 'pause_reminder', title: t.push.title.pauseReminder, body: stripHtml(t.notify.pauseReminder), ...homeLink() },
+    () => notifyReminder(tg(u), t.notify.pauseReminder, localeOf(u)),
+    opts,
+  )
+}
+
+/** A woman who has been away: unread messages first, else matches she never wrote to. Rethrows bot errors. */
+export async function notifyUserWinback(
+  u: NotifyUser,
+  waiting: { unread: number; unanswered: number },
+  opts: DeliverOptions = {},
+): Promise<'push' | 'bot' | 'none'> {
+  const t = tFor(localeOf(u))
+  const unread = waiting.unread > 0
+  const title = unread ? t.push.title.winbackUnread : t.push.title.winbackMatches
+  const body = unread ? t.notify.winbackUnread(waiting.unread) : t.notify.winbackMatches(waiting.unanswered)
+  return deliverToUser(
+    u,
+    { type: 'winback', title, body: stripHtml(body), ...safeLinkFields({ screen: 'matches' }) },
+    () => notifyReminder(tg(u), body, localeOf(u), 'matches'),
+    opts,
+  )
+}
+
+/** A woman's daily picks (2 or 3 people who liked her) in one notice. Rethrows bot errors. */
+export async function notifyUserLikesDigest(u: NotifyUser, names: string[]): Promise<'push' | 'bot' | 'none'> {
+  const t = tFor(localeOf(u))
+  return deliverToUser(
+    u,
+    {
+      type: 'like_reveal', title: t.push.title.likesDigest,
+      body: stripHtml(t.notify.likesDigest(names)), ...safeLinkFields({ screen: 'likes' }),
+    },
+    () => notifyLikesDigest(u.telegram_id as number, names, localeOf(u)),
   )
 }
 

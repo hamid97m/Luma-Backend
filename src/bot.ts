@@ -316,6 +316,20 @@ export async function notifyNewLike(
   await bot.api.sendMessage(toTelegramId, t.notify.newLike(likerName), { reply_markup: keyboard })
 }
 
+/** Plain reminder DM with a button into the app (`screen` deep-links it). Throws on Telegram errors. */
+export async function notifyReminder(toTelegramId: number, text: string, locale: Locale | null, screen?: string): Promise<void> {
+  const t = tFor(locale)
+  const url = screen ? `${process.env.WEB_URL!}?screen=${screen}` : process.env.WEB_URL!
+  await getBot().api.sendMessage(toTelegramId, text, { reply_markup: new InlineKeyboard().webApp(t.bot.openAppButton, url) })
+}
+
+/** A woman's daily picks: several people who liked her, in one DM. Throws on Telegram errors. */
+export async function notifyLikesDigest(toTelegramId: number, names: string[], locale: Locale | null): Promise<void> {
+  const t = tFor(locale)
+  const keyboard = new InlineKeyboard().webApp(t.bot.openAppButton, `${process.env.WEB_URL!}?screen=likes`)
+  await getBot().api.sendMessage(toTelegramId, t.notify.likesDigest(names), { reply_markup: keyboard })
+}
+
 /** DM a referrer that someone they invited has qualified (completed a profile). */
 export async function notifyReferralQualified(toTelegramId: number, referredName: string, locale: Locale | null): Promise<void> {
   try {

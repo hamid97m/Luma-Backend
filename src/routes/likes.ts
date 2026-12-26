@@ -26,17 +26,22 @@ async function likersForViewer(userId: string): Promise<ViewerLikes> {
   const reveal = await ensureDailyReveal(userId)
   const base = { locked: [], unlocked: false, unlockedUntil: null }
   if (!reveal.applies) return { ...base, likers: await getIncomingLikers(userId) }
-  // Her one revealed liker is loaded directly: the pick can fall outside the
+  // Her revealed likers are loaded directly: a pick can fall outside the
   // newest-100 window the lists return.
-  const [liker, queue] = await Promise.all([
-    reveal.swiperId ? getIncomingLiker(userId, reveal.swiperId) : null,
+  const [revealed, queue] = await Promise.all([
+    Promise.all(reveal.swiperIds.map((id) => getIncomingLiker(userId, id))),
     // The teaser is a bonus: without it she still gets today's like.
     getLikerQueue(userId).catch((err) => {
       console.error('likes: queue read failed', err)
       return [] as IncomingLiker[]
     }),
   ])
-  return { ...base, likers: liker ? [liker] : [], locked: queue.filter((l) => l.id !== reveal.swiperId) }
+  const shown = new Set(reveal.swiperIds)
+  return {
+    ...base,
+    likers: revealed.filter((l): l is IncomingLiker => l !== null),
+    locked: queue.filter((l) => !shown.has(l.id)),
+  }
 }
 
 /** Which unlock paths are on; both off hides the locked section. */

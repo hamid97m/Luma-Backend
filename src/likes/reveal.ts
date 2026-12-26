@@ -1,9 +1,13 @@
 import { sql } from '../db.js'
-import { notifyUserLike } from '../notify/userNotify.js'
+import { notifyUserLike, notifyUserLikesDigest } from '../notify/userNotify.js'
 import { getLikesAccess } from './unlock.js'
-import { isEligibleRevealLiker, pickRevealCandidate, tehranDate, type RevealCandidate } from './revealPick.js'
+import { isEligibleRevealLiker, pickRevealCandidates, tehranDate, type RevealCandidate } from './revealPick.js'
 
-export type RevealResult = { applies: false } | { applies: true; swiperId: string | null }
+/** How many likers a woman has open at once, and how many new ones a day. */
+export const REVEALS_PER_DAY = 3
+
+/** `swiperIds`: every liker she can see now. `swiperId`: the first of them. */
+export type RevealResult = { applies: false } | { applies: true; swiperId: string | null; swiperIds: string[] }
 
 type Viewer = {
   id: string
@@ -15,36 +19,36 @@ type Viewer = {
   locale: string | null
 }
 
-type StoredReveal = { swiper_id: string; revealed_on: string; notified_at: string | null }
-
-/** Viewer row + her latest reveal, with whether she has acted on that liker and
- *  whether he is still a live incoming liker — one round trip. */
-type ViewerState = Viewer & {
-  reveal_swiper_id: string | null
-  reveal_revealed_on: string | null
-  reveal_notified_at: string | null
-  /** She has swiped the revealed liker (either direction). */
-  acted: boolean | null
+/** One of her reveals that still matters: shown today, or not answered yet. */
+type RevealRow = {
+  swiper_id: string
+  revealed_on: string
+  notified_at: string | null
+  /** She has swiped this liker (either direction). */
+  acted: boolean
   /**
-   * The revealed liker is still a live incoming liker. Seed / no-photo do NOT
-   * count as gone (an already-shown reveal can stay). Gone = deleted, banned,
-   * paused, blocked either way, or matched (any route).
+   * He is still a live incoming liker. Seed / no-photo do NOT count as gone (an
+   * already-shown reveal can stay). Gone = deleted, banned, paused, blocked
+   * either way, or matched (any route).
    */
-  live: boolean | null
+  live: boolean
 }
 
 // A query error must fail the whole reveal: reading it as "no row" would either
 // show her every like (viewer) or send a second like DM (reveal). postgres.js
 // throws on every read error, so nothing below swallows one.
-async function loadViewerState(userId: string): Promise<ViewerState | null> {
-  const [row] = await sql<ViewerState[]>`
-    select v.id, v.gender, v.is_seed, v.geo_city, v.telegram_id, v.allows_write_to_pm, v.locale,
-           r.swiper_id as reveal_swiper_id, r.revealed_on as reveal_revealed_on,
-           r.notified_at as reveal_notified_at,
-           case when r.swiper_id is null then null else exists (
-             select 1 from swipes s where s.swiper_id = v.id and s.swiped_id = r.swiper_id
-           ) end as acted,
-           case when r.swiper_id is null then null else (
+async function loadViewer(userId: string): Promise<Viewer | null> {
+  const [row] = await sql<Viewer[]>`
+    select id, gender, is_seed, geo_city, telegram_id, allows_write_to_pm, locale
+    from users where id = ${userId}`
+  return row ?? null
+}
+
+/** Today's reveals plus every earlier one she has not answered. */
+async function loadReveals(userId: string, today: string): Promise<RevealRow[]> {
+  return sql<RevealRow[]>`
+    select r.swiper_id, r.revealed_on::text as revealed_on, r.notified_at, x.acted,
+           (
              exists (
                select 1 from users l
                where l.id = r.swiper_id
@@ -52,30 +56,22 @@ async function loadViewerState(userId: string): Promise<ViewerState | null> {
                  and (l.suspended_until is null or l.suspended_until <= now()))
              and not exists (
                select 1 from blocks b
-               where (b.blocker_id = v.id and b.blocked_id = r.swiper_id)
-                  or (b.blocker_id = r.swiper_id and b.blocked_id = v.id))
+               where (b.blocker_id = r.user_id and b.blocked_id = r.swiper_id)
+                  or (b.blocker_id = r.swiper_id and b.blocked_id = r.user_id))
              and not exists (
                select 1 from matches m
-               where (m.user1_id = v.id and m.user2_id = r.swiper_id)
-                  or (m.user1_id = r.swiper_id and m.user2_id = v.id))
-           ) end as live
-    from users v
-    left join lateral (
-      select lr.swiper_id, lr.revealed_on, lr.notified_at
-      from like_reveals lr where lr.user_id = v.id
-      order by lr.revealed_on desc limit 1
-    ) r on true
-    where v.id = ${userId}`
-  return row ?? null
-}
-
-async function latestReveal(userId: string): Promise<StoredReveal | null> {
-  const [row] = await sql<StoredReveal[]>`
-    select swiper_id, revealed_on, notified_at from like_reveals
-    where user_id = ${userId}
-    order by revealed_on desc
-    limit 1`
-  return row ?? null
+               where (m.user1_id = r.user_id and m.user2_id = r.swiper_id)
+                  or (m.user1_id = r.swiper_id and m.user2_id = r.user_id))
+           ) as live
+    from like_reveals r
+    cross join lateral (
+      select exists (
+        select 1 from swipes s where s.swiper_id = r.user_id and s.swiped_id = r.swiper_id
+      ) as acted
+    ) x
+    where r.user_id = ${userId}
+      and (r.revealed_on = ${today}::date or not x.acted)
+    order by r.revealed_on asc, r.swiper_id asc`
 }
 
 /** Every like-swipe aimed at her, uncapped. */
@@ -147,7 +143,14 @@ async function loadCandidates(userId: string): Promise<{ candidates: RevealCandi
 }
 
 /**
- * `waitForNotify: false` sends the like DM in the background so a user-facing
+ * Her open likers: up to REVEALS_PER_DAY at once. A reveal stays until she
+ * answers it (or he is gone); each Tehran day at most REVEALS_PER_DAY new ones
+ * are added, best first (same city, then most recently active).
+ *
+ * New reveals are announced once a day: one name as a like notice, several as
+ * one digest ("A, B and C liked you").
+ *
+ * `waitForNotify: false` sends that notice in the background so a user-facing
  * read isn't held up by Telegram. The reveal job keeps the default (await) so
  * its per-woman loop stays sequential and under the bot's send rate limit.
  */
@@ -156,53 +159,64 @@ export async function ensureDailyReveal(
   now = new Date(),
   { waitForNotify = true }: { waitForNotify?: boolean } = {},
 ): Promise<RevealResult> {
-  const viewer = await loadViewerState(userId)
+  const viewer = await loadViewer(userId)
   if (!viewer || viewer.gender !== 'woman' || viewer.is_seed) return { applies: false }
 
   const today = tehranDate(now)
-  if (viewer.reveal_swiper_id) {
-    const current = { swiper_id: viewer.reveal_swiper_id, revealed_on: viewer.reveal_revealed_on }
-    if (!viewer.acted) {
-      // An unanswered reveal outlives midnight only while he is still a live
-      // incoming liker; a dead one must not lock her slot forever.
-      if (viewer.live) return { applies: true, swiperId: current.swiper_id }
-      if (current.revealed_on === today) return { applies: true, swiperId: null }
-    } else if (current.revealed_on === today) {
-      return { applies: true, swiperId: null }
-    }
-  }
+  const result = (ids: string[]): RevealResult => ({ applies: true, swiperId: ids[0] ?? null, swiperIds: ids })
+  const openIds = (rows: RevealRow[]) => rows.filter((r) => !r.acted && r.live).map((r) => r.swiper_id)
 
+  const reveals = await loadReveals(userId, today)
+  const open = openIds(reveals)
+  const shownToday = reveals.filter((r) => r.revealed_on === today).length
+  const room = Math.min(REVEALS_PER_DAY - open.length, REVEALS_PER_DAY - shownToday)
+  if (room <= 0) return result(open)
+
+  const known = new Set(reveals.map((r) => r.swiper_id))
   const { candidates, names } = await loadCandidates(userId)
-  const picked = pickRevealCandidate({ geoCity: viewer.geo_city }, candidates)
-  if (!picked) return { applies: true, swiperId: null }
+  const picked = pickRevealCandidates({ geoCity: viewer.geo_city }, candidates.filter((c) => !known.has(c.id)), room)
+  if (picked.length === 0) return result(open)
 
-  // One reveal per woman per Tehran day (PK user_id, revealed_on): a racing
-  // insert loses quietly and reads the winner's pick.
-  const inserted = await sql`
-    insert into like_reveals (user_id, swiper_id, revealed_on)
-    values (${userId}, ${picked.id}, ${today})
-    on conflict (user_id, revealed_on) do nothing
-    returning swiper_id`
-  if (inserted.length === 0) {
-    const raced = await latestReveal(userId)
-    return { applies: true, swiperId: raced?.swiper_id ?? null }
-  }
+  // The day's budget is re-checked under a lock, so two requests arriving
+  // together cannot reveal more than REVEALS_PER_DAY people in one day.
+  const inserted = await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext(${userId}), 7301)`
+    const [{ n }] = await tx<{ n: number }[]>`
+      select count(*)::int as n from like_reveals where user_id = ${userId} and revealed_on = ${today}`
+    const take = picked.slice(0, Math.max(0, REVEALS_PER_DAY - n))
+    if (take.length === 0) return [] as { swiper_id: string }[]
+    return tx<{ swiper_id: string }[]>`
+      insert into like_reveals ${tx(take.map((p) => ({ user_id: userId, swiper_id: p.id, revealed_on: today })))}
+      on conflict do nothing
+      returning swiper_id`
+  }) as { swiper_id: string }[]
 
-  // Push first, else a bot DM when Telegram allows it. notified_at is stamped
-  // only when one of them actually went out.
+  // Read back what is there now (another request may have revealed for her
+  // meanwhile), so every caller sees the same people in the same order.
+  const shown = openIds(await loadReveals(userId, today))
+  if (inserted.length === 0) return result(shown)
+  const newIds = inserted.map((r) => r.swiper_id)
+
+  // One notice a day. Push first, else a bot DM when Telegram allows it;
+  // notified_at is stamped only when one of them actually went out.
+  const alreadyToldToday = reveals.some((r) => r.revealed_on === today && r.notified_at)
   const notify = (async () => {
+    if (alreadyToldToday) return
     try {
-      const sent = await notifyUserLike(viewer, names.get(picked.id) ?? '', 'like_reveal')
+      const newNames = newIds.map((id) => names.get(id) ?? '').filter(Boolean)
+      const sent = newNames.length > 1
+        ? await notifyUserLikesDigest(viewer, newNames)
+        : await notifyUserLike(viewer, names.get(newIds[0]) ?? '', 'like_reveal')
       if (sent === 'none') return
       await sql`
         update like_reveals set notified_at = ${new Date().toISOString()}
-        where user_id = ${userId} and revealed_on = ${today}`
+        where user_id = ${userId} and revealed_on = ${today} and swiper_id = any(${newIds}::uuid[])`
     } catch (err) {
       console.error(err)
     }
   })()
   if (waitForNotify) await notify
-  return { applies: true, swiperId: picked.id }
+  return result(shown)
 }
 
 export async function hiddenIncomingLikerIds(userId: string, now = new Date()): Promise<string[]> {
@@ -210,6 +224,7 @@ export async function hiddenIncomingLikerIds(userId: string, now = new Date()): 
   if ((await getLikesAccess(userId, now.getTime())).unlocked) return []
   const reveal = await ensureDailyReveal(userId, now, { waitForNotify: false })
   if (!reveal.applies) return []
+  const shown = new Set(reveal.swiperIds)
   const likes = await loadLikeSwipes(userId)
-  return likes.map((l) => l.swiper_id).filter((id) => id !== reveal.swiperId)
+  return likes.map((l) => l.swiper_id).filter((id) => !shown.has(id))
 }

@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-vi.mock('../src/bot.js', () => ({ notifyNewLike: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('../src/bot.js', () => ({
+  notifyNewLike: vi.fn().mockResolvedValue(undefined),
+  notifyLikesDigest: vi.fn().mockResolvedValue(undefined),
+}))
 
-import { notifyNewLike } from '../src/bot.js'
+import { notifyNewLike, notifyLikesDigest } from '../src/bot.js'
 import { ensureDailyReveal, hiddenIncomingLikerIds } from '../src/likes/reveal.js'
 import { resetDb, createUser, createPhoto, createMatch, insertRow, sql } from './helpers/db.js'
 import { like, pass, block } from './helpers/discovery.js'
@@ -54,7 +57,8 @@ async function withTableGone<T>(table: string, fn: () => Promise<T>): Promise<T>
 beforeEach(async () => {
   await resetDb()
   for (const k of Object.keys(ids)) delete ids[k]
-  vi.mocked(notifyNewLike).mockResolvedValue(undefined)
+  vi.mocked(notifyNewLike).mockReset().mockResolvedValue(undefined)
+  vi.mocked(notifyLikesDigest).mockReset().mockResolvedValue(undefined)
   await makeWoman()
 })
 
@@ -112,7 +116,9 @@ describe('ensureDailyReveal', () => {
     await addLiker('shiraz', { user: { geo_city: 'Shiraz', last_active: '2026-10-07T09:59:00.000Z' } })
     await addLiker('tehran-old', { user: { last_active: '2026-10-07T01:00:00.000Z' } })
     await addLiker('tehran-new', { user: { last_active: '2026-10-07T05:00:00.000Z' } })
-    await expect(run()).resolves.toEqual({ applies: true, swiperId: 'tehran-new' })
+    await run()
+    // The digest names them best first.
+    expect(vi.mocked(notifyLikesDigest).mock.calls[0][1]).toEqual(['tehran-new', 'tehran-old', 'shiraz'])
   })
 
   it('returns the same person without a second DM', async () => {
@@ -123,13 +129,40 @@ describe('ensureDailyReveal', () => {
     expect(await reveals()).toHaveLength(1)
   })
 
-  it('keeps an unanswered reveal from yesterday while he is still live', async () => {
+  it('keeps an unanswered reveal from yesterday and fills the free slots', async () => {
     await addLiker('ali')
     await addLiker('reza')
     await storeReveal('ali', '2026-10-06')
     await expect(run()).resolves.toEqual({ applies: true, swiperId: 'ali' })
+    expect((await reveals()).map((r) => nameOf(r.swiper_id))).toEqual(['ali', 'reza'])
+    expect(notifyNewLike).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens three likers at once and announces them in one digest', async () => {
+    for (const n of ['a', 'b', 'c', 'd', 'e']) await addLiker(n)
+    const r = await ensureDailyReveal(woman.id, NOW)
+    expect(r.applies && r.swiperIds).toHaveLength(3)
+    expect(await reveals()).toHaveLength(3)
+    expect(notifyLikesDigest).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(notifyLikesDigest).mock.calls[0][1]).toHaveLength(3)
     expect(notifyNewLike).not.toHaveBeenCalled()
-    expect(await reveals()).toHaveLength(1)
+    expect((await reveals()).every((x) => x.notified_at)).toBe(true)
+    // A second read the same day changes nothing.
+    await ensureDailyReveal(woman.id, NOW)
+    expect(await reveals()).toHaveLength(3)
+    expect(notifyLikesDigest).toHaveBeenCalledTimes(1)
+  })
+
+  it('adds no more than three new likers in one day, however many she answers', async () => {
+    for (const n of ['a', 'b', 'c', 'd', 'e']) await addLiker(n)
+    const first = await ensureDailyReveal(woman.id, NOW)
+    for (const id of (first as any).swiperIds) await pass(woman, { id })
+    await expect(run()).resolves.toEqual({ applies: true, swiperId: null })
+    expect(await reveals()).toHaveLength(3)
+    // The next day the two that are left open up, announced once.
+    const next = await ensureDailyReveal(woman.id, NEXT_DAY)
+    expect(next.applies && next.swiperIds).toHaveLength(2)
+    expect(notifyLikesDigest).toHaveBeenCalledTimes(2)
   })
 
   it.each([
@@ -140,17 +173,18 @@ describe('ensureDailyReveal', () => {
     await addLiker('reza')
     await storeReveal('ali', '2026-10-06')
     await expect(run()).resolves.toEqual({ applies: true, swiperId: 'ali' })
-    expect(await reveals()).toHaveLength(1)
-    expect(notifyNewLike).not.toHaveBeenCalled()
+    expect((await reveals()).map((r) => nameOf(r.swiper_id))).toEqual(['ali', 'reza'])
   })
 
-  it('shows nobody for the rest of the day after she passes him', async () => {
+  it('opens the next person the same day after she passes one', async () => {
     await addLiker('ali')
     await addLiker('reza')
     await pass(woman, { id: ids.ali })
     await storeReveal('ali', '2026-10-07')
-    await expect(run()).resolves.toEqual({ applies: true, swiperId: null })
-    expect(await reveals()).toHaveLength(1)
+    await expect(run()).resolves.toEqual({ applies: true, swiperId: 'reza' })
+    expect(await reveals()).toHaveLength(2)
+    // She was already told today: no second notice.
+    expect(notifyNewLike).not.toHaveBeenCalled()
   })
 
   it('picks the next queued person on the next Tehran day', async () => {
@@ -179,9 +213,9 @@ describe('ensureDailyReveal', () => {
       await kill(ids.ali)
     })
 
-    it('same Tehran day returns swiperId null and does not insert', async () => {
-      await expect(run()).resolves.toEqual({ applies: true, swiperId: null })
-      expect(await reveals()).toHaveLength(1)
+    it('same Tehran day opens the other candidate instead, without a second notice', async () => {
+      await expect(run()).resolves.toEqual({ applies: true, swiperId: 'reza' })
+      expect(await reveals()).toHaveLength(2)
       expect(notifyNewLike).not.toHaveBeenCalled()
     })
 
@@ -254,23 +288,26 @@ describe('ensureDailyReveal', () => {
     errSpy.mockRestore()
   })
 
-  it('two concurrent calls store one reveal, agree on him, and DM once', async () => {
-    await addLiker('ali')
-    await addLiker('reza', { user: { last_active: '2026-10-07T09:30:00.000Z' } })
+  it('two concurrent calls store each reveal once, agree on them, and notify once', async () => {
+    for (const n of ['a', 'b', 'c', 'd', 'e']) await addLiker(n)
     const [a, b] = await Promise.all([ensureDailyReveal(woman.id, NOW), ensureDailyReveal(woman.id, NOW)])
     expect(a).toEqual(b)
-    expect(nameOf((a as any).swiperId)).toBe('reza')
-    expect(await reveals()).toHaveLength(1)
-    expect(notifyNewLike).toHaveBeenCalledTimes(1)
+    expect((a as any).swiperIds).toHaveLength(3)
+    expect(await reveals()).toHaveLength(3)
+    expect(vi.mocked(notifyLikesDigest).mock.calls.length + vi.mocked(notifyNewLike).mock.calls.length).toBe(1)
   })
 })
 
 describe('hiddenIncomingLikerIds', () => {
-  it('hides every incoming liker except the revealed one', async () => {
-    await addLiker('ali')
-    await addLiker('reza')
+  it('hides every incoming liker except the revealed ones', async () => {
+    for (const n of ['ali', 'b', 'c', 'd', 'e']) await addLiker(n)
     await storeReveal('ali', '2026-10-07')
-    await expect(hiddenIncomingLikerIds(woman.id, NOW)).resolves.toEqual([ids.reza])
+    const hidden = await hiddenIncomingLikerIds(woman.id, NOW)
+    expect(hidden).toHaveLength(2)
+    expect(hidden).not.toContain(ids.ali)
+    const shown = (await reveals()).map((r) => r.swiper_id)
+    expect(shown).toHaveLength(3)
+    for (const id of shown) expect(hidden).not.toContain(id)
   })
 
   it('returns [] when the reveal does not apply', async () => {
@@ -298,17 +335,17 @@ describe('hiddenIncomingLikerIds', () => {
   it('does not wait for the like DM before returning', async () => {
     await addLiker('ali', { user: { last_active: '2026-10-07T09:00:00.000Z' } })
     await addLiker('reza', { user: { last_active: '2026-09-01T09:00:00.000Z' } })
-    vi.mocked(notifyNewLike).mockReturnValueOnce(new Promise(() => {}))
-    await expect(hiddenIncomingLikerIds(woman.id, NOW)).resolves.toEqual([ids.reza])
-    expect(notifyNewLike).toHaveBeenCalledTimes(1)
+    vi.mocked(notifyLikesDigest).mockReturnValueOnce(new Promise(() => {}))
+    await expect(hiddenIncomingLikerIds(woman.id, NOW)).resolves.toEqual([])
+    expect(notifyLikesDigest).toHaveBeenCalledTimes(1)
   })
 
-  it('hides everyone (incl. a dead reveal) when nobody is revealed', async () => {
+  it('hides a dead reveal and shows the next liker in his place', async () => {
     await addLiker('ali')
     await addLiker('reza')
     await storeReveal('ali', '2026-10-07')
     await block(woman, { id: ids.ali })
     const hidden = await hiddenIncomingLikerIds(woman.id, NOW)
-    expect(hidden.sort()).toEqual([ids.ali, ids.reza].sort())
+    expect(hidden).toEqual([ids.ali])
   })
 })

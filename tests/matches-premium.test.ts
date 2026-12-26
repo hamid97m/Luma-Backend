@@ -69,6 +69,27 @@ describe('GET /matches premiumRequired', () => {
     expect(flags).toEqual({ [fresh.id]: true, [chatted[0]]: false, [chatted[1]]: false })
   })
 
+  it('replyFree marks a locked match whose partner can answer without paying, and is absent on open matches', async () => {
+    const me = await setup({ enabled: true, myPremiumUntil: null, partnerGender: 'woman' })
+    const [seeksMen] = await fetchMatches()
+    for (const name of ['A', 'B']) {
+      const p = await createUser({ name, gender: 'woman', looking_for: 'men' })
+      const m = await createMatch(me.id, p.id)
+      await insertRow('messages', { match_id: m.id, sender_id: me.id, body: 'hi' })
+    }
+    // In the limited cohort herself, so her reply may need premium too.
+    const limited = await createUser({ name: 'L', gender: 'woman', looking_for: 'women' })
+    const limitedMatch = await createMatch(me.id, limited.id)
+    const paying = await createUser({ name: 'P', gender: 'woman', looking_for: 'women', premium_until: '2099-01-01T00:00:00Z' })
+    const payingMatch = await createMatch(me.id, paying.id)
+
+    const byId = Object.fromEntries((await fetchMatches()).map((m: any) => [m.id, m]))
+    expect(byId[seeksMen.id].replyFree).toBe(true)
+    expect(byId[limitedMatch.id].replyFree).toBe(false)
+    expect(byId[payingMatch.id].replyFree).toBe(true)
+    expect(Object.values(byId).filter((m: any) => !m.premiumRequired).every((m: any) => m.replyFree === undefined)).toBe(true)
+  })
+
   it('a premium-active man is never locked', async () => {
     const me = await setup({ enabled: true, myPremiumUntil: '2099-01-01T00:00:00Z', partnerGender: 'woman' })
     for (const name of ['A', 'B']) {

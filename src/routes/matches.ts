@@ -1,6 +1,6 @@
 import { FastifyInstance } from 'fastify'
 import { sql } from '../db.js'
-import { chatGateContext, matchPremiumRequired } from '../premium/chatLimit.js'
+import { chatGateContext, chatLimitApplies, matchPremiumRequired } from '../premium/chatLimit.js'
 import { isPremiumActive } from '../premium/service.js'
 import { chatHub } from '../realtime/hub.js'
 import { faceVerifiedSql } from '../faceVerify/badge.js'
@@ -15,6 +15,8 @@ interface MatchListRow {
   icebreaker_prompt: string | null
   icebreaker_answer: string | null
   premium_until: string | null
+  gender: string | null
+  looking_for: string | null
   verified: boolean
   photos: string[]
   lm_id: string | null
@@ -41,7 +43,7 @@ export async function matchesRoutes(app: FastifyInstance) {
         select
           m.id, m.created_at,
           o.id as other_id, o.name, o.age, o.bio,
-          o.icebreaker_prompt, o.icebreaker_answer, o.premium_until,
+          o.icebreaker_prompt, o.icebreaker_answer, o.premium_until, o.gender, o.looking_for,
           ${faceVerifiedSql('o')} as verified,
           coalesce(
             (select array_agg(p.url order by p.position) from user_photos p where p.user_id = o.id),
@@ -78,7 +80,9 @@ export async function matchesRoutes(app: FastifyInstance) {
       ? await chatGateContext(me)
       : { gated: false, chattedMatchIds: new Set<string>() }
 
-    const matches = rows.map((row) => ({
+    const matches = rows.map((row) => {
+      const premiumRequired = matchPremiumRequired(gateCtx, row.id)
+      return {
       id: row.id,
       matchedAt: row.created_at,
       user: {
@@ -101,8 +105,15 @@ export async function matchesRoutes(app: FastifyInstance) {
       unreadCount: row.unread_count ?? 0,
       // Locks the composer client-side for a 4th+ new conversation; the
       // POST /messages 403 is the real enforcement.
-      premiumRequired: matchPremiumRequired(gateCtx, row.id),
-    }))
+      premiumRequired,
+      // The paywall's "she answers for free" line: true when the other person
+      // can send here without paying (outside the chat-limit cohort, or
+      // premium). Sent only on a locked match, so it says nothing elsewhere.
+      ...(premiumRequired
+        ? { replyFree: !chatLimitApplies(row.gender ?? null, row.looking_for ?? null) || isPremiumActive(row.premium_until ?? null) }
+        : {}),
+      }
+    })
 
     // Newest activity first: a chat bumps to the top when a message lands;
     // matches with no messages yet sort by when the match was made.

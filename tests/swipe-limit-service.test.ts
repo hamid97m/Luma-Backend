@@ -29,8 +29,8 @@ describe('swipeLimitApplies', () => {
 })
 
 describe('swipeLimitFor', () => {
-  it('gives women 20 and everyone else 10', () => {
-    expect(SWIPE_LIMIT_WOMEN).toBe(20)
+  it('gives women 30 and everyone else 10', () => {
+    expect(SWIPE_LIMIT_WOMEN).toBe(30)
     expect(swipeLimitFor('woman')).toBe(SWIPE_LIMIT_WOMEN)
     expect(swipeLimitFor('man')).toBe(SWIPE_LIMIT)
     expect(swipeLimitFor('nonbinary')).toBe(SWIPE_LIMIT)

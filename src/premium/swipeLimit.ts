@@ -8,7 +8,7 @@ import { isPremiumEnabled, isPremiumActive } from './service.js'
 // premium toggle is off are unlimited. (Until 2026-12-20 only people seeking
 // women were limited; women seeking men were exempt.)
 export const SWIPE_LIMIT = 10
-export const SWIPE_LIMIT_WOMEN = 20
+export const SWIPE_LIMIT_WOMEN = 30
 // A new member's first day: most men hit 10 swipes in their first minutes,
 // before any like or match, and 4 of 5 never came back (2026-12-25 data).
 // The larger allowance lets them reach a first result before the limit.

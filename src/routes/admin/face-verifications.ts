@@ -2,6 +2,7 @@ import { FastifyInstance } from 'fastify'
 import { sql, isUuid } from '../../db.js'
 import * as storage from '../../storage.js'
 import { FACE_BUCKET, type FaceSource } from '../../faceVerify/service.js'
+import { EVIDENCE_BUCKET } from '../../moderation/photoAiCheck.js'
 import { notifyUserFaceVerifyRequired, notifyUserFaceVerifyRejected } from '../../notify/userNotify.js'
 import type { Locale } from '../../i18n/index.js'
 
@@ -21,6 +22,36 @@ function selfieUrl(path: string | null, deletedAt: unknown): string | null {
   }
 }
 
+/**
+ * The photo the AI photo check last removed from this user (its private evidence
+ * copy), so an admin still sees what the selfie should be compared with when the
+ * profile has no photo left. Null when nothing was removed or the copy is gone.
+ */
+function removedPhoto(r: any) {
+  if (!r.removed_evidence_path) return null
+  try {
+    return {
+      url: storage.createSignedUrl(EVIDENCE_BUCKET, r.removed_evidence_path, SIGNED_URL_TTL_S),
+      reason: (r.removed_reason ?? null) as string | null,
+      removedAt: r.removed_at ?? null,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Columns for removedPhoto(): the user's latest rejected photo check that kept evidence. */
+const removedPhotoColumns = (userId: any) => sql`
+  (select c.evidence_path from photo_ai_checks c
+    where c.user_id = ${userId} and c.approved = false and c.evidence_path is not null
+    order by c.created_at desc limit 1) as removed_evidence_path,
+  (select c.reason from photo_ai_checks c
+    where c.user_id = ${userId} and c.approved = false and c.evidence_path is not null
+    order by c.created_at desc limit 1) as removed_reason,
+  (select c.created_at from photo_ai_checks c
+    where c.user_id = ${userId} and c.approved = false and c.evidence_path is not null
+    order by c.created_at desc limit 1) as removed_at`
+
 /** One face_verifications row as the admin API returns it (camelCase). */
 export function toFaceVerificationItem(r: any) {
   return {
@@ -38,6 +69,7 @@ export function toFaceVerificationItem(r: any) {
     leftUrl: selfieUrl(r.left_path, r.photos_deleted_at),
     rightUrl: selfieUrl(r.right_path, r.photos_deleted_at),
     photosDeletedAt: r.photos_deleted_at ?? null,
+    removedPhoto: removedPhoto(r),
     decidedBy: (r.decided_by ?? null) as string | null,
     decidedAt: r.decided_at ?? null,
     createdAt: r.created_at,
@@ -47,8 +79,9 @@ export function toFaceVerificationItem(r: any) {
 /** Latest attempt for the admin user detail, or null. Throws on DB error. */
 export async function latestFaceVerification(userId: string) {
   const [row] = await sql`
-    select * from face_verifications where user_id = ${userId}
-    order by created_at desc limit 1`
+    select f.*, ${removedPhotoColumns(sql`f.user_id`)}
+    from face_verifications f where f.user_id = ${userId}
+    order by f.created_at desc limit 1`
   return row ? toFaceVerificationItem(row) : null
 }
 
@@ -121,7 +154,8 @@ export async function adminFaceVerificationRoutes(app: FastifyInstance) {
         sql`
           select f.*, u.name as user_name, u.gender as user_gender,
                  u.face_verification_required_at as user_required_at, u.face_verified_at as user_verified_at,
-                 (select p.url from user_photos p where p.user_id = f.user_id order by p.position asc limit 1) as user_photo
+                 (select p.url from user_photos p where p.user_id = f.user_id order by p.position asc limit 1) as user_photo,
+                 ${removedPhotoColumns(sql`f.user_id`)}
           from face_verifications f
           join users u on u.id = f.user_id
           ${filter}

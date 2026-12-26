@@ -127,6 +127,28 @@ describe('admin face verification', () => {
         .toEqual({ error: 'invalid_source' })
     })
 
+    it('carries the photo the AI check removed (signed evidence URL), in the list and the user detail', async () => {
+      const u = await createUser()
+      const pid = '00000000-0000-0000-0000-0000000000f1'
+      await insertRow('photo_ai_checks', {
+        photo_id: pid, user_id: u.id, approved: false, reason: 'no_face', evidence_path: `${u.id}/${pid}`,
+      })
+      await insertRow('face_verifications', { user_id: u.id, status: 'review', source: 'signup', error: 'no_profile_face' })
+      const other = await createUser()
+      await insertRow('face_verifications', { user_id: other.id, status: 'review', created_at: new Date(Date.now() - 5000) })
+
+      const res = await app.inject({ method: 'GET', url: '/admin/face-verifications', headers })
+      const [item, plain] = res.json().items
+      expect(item.user.photoUrl).toBeNull()
+      expect(item.removedPhoto).toMatchObject({ reason: 'no_face', removedAt: expect.any(String) })
+      const token = item.removedPhoto.url.split('/media-private/')[1]
+      expect(verifyToken(token, 'get')).toMatchObject({ b: 'photo-ai-evidence', p: `${u.id}/${pid}` })
+      expect(plain.removedPhoto).toBeNull()
+
+      const detail = await app.inject({ method: 'GET', url: `/admin/users/${u.id}`, headers })
+      expect(detail.json().faceVerificationLatest.removedPhoto).toMatchObject({ reason: 'no_face' })
+    })
+
     it('paginates with limit / offset', async () => {
       const u = await createUser()
       for (let i = 0; i < 3; i++) {

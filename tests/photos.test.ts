@@ -171,7 +171,8 @@ describe('DELETE /profile/me/photos/:photoId', () => {
     expect(await positions(me.id)).toEqual([
       { id: p0.id, position: 0 }, { id: p2.id, position: 1 }, { id: p3.id, position: 2 },
     ])
-    expect(schedulePhotoCheck).not.toHaveBeenCalled()
+    // Deleting an extra can remove the one photo that shows the member.
+    expect(schedulePhotoCheck).toHaveBeenCalledWith(me.id, expect.anything())
   })
 
   it('re-checks the main photo when the main photo is deleted', async () => {

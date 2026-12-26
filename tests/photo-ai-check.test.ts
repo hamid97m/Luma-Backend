@@ -364,21 +364,51 @@ describe('checkExtraPhotos / checkAllPhotos', () => {
     expect(await pausedAt(u.id)).toBeNull()
   })
 
-  it('keeps an extra photo rejected only for no_face, but the cached rejection still pauses once it is main', async () => {
+  it('keeps extra photos that only fail to show the member', async () => {
     const { u, main } = await setup()
-    const back = await createPhoto(u.id, 1)
-    replyBy({ [back.url]: '{"approved":false,"reason":"no_face"}' })
+    const extras = [await createPhoto(u.id, 1), await createPhoto(u.id, 2), await createPhoto(u.id, 3), await createPhoto(u.id, 4)]
+    replyBy({
+      [extras[0].url]: '{"approved":false,"reason":"no_face"}',
+      [extras[1].url]: '{"approved":false,"reason":"not_real_person"}',
+      [extras[2].url]: '{"approved":false,"reason":"multiple_people"}',
+      [extras[3].url]: '{"approved":false,"reason":"celebrity_or_stock"}',
+    })
 
-    expect(await checkExtraPhotos(u.id)).toBe(0)
-    expect(await positions(u.id)).toEqual([[main.id, 0], [back.id, 1]])
+    expect(await checkAllPhotos(u.id)).toEqual({ main: { approved: true, reason: null }, removed: 0 })
+    expect((await positions(u.id)).map(([id]) => id)).toEqual([main.id, ...extras.map((e) => e.id)])
     expect(notifyPhotoRemoved).not.toHaveBeenCalled()
+    expect(await pausedAt(u.id)).toBeNull()
+  })
 
-    // They make it their main photo.
-    await sql`update user_photos set position = 9 where id = ${main.id}`
-    await sql`update user_photos set position = 0 where id = ${back.id}`
+  it('does not pause for a main photo that is not the member while another photo shows them', async () => {
+    const { u, main } = await setup()
+    const landscape = await createPhoto(u.id, 1)
+    const own = await createPhoto(u.id, 2)
+    replyBy({
+      [main.url]: '{"approved":false,"reason":"no_face"}',
+      [landscape.url]: '{"approved":false,"reason":"not_real_person"}',
+    })
+
+    expect(await checkAllPhotos(u.id)).toEqual({ main: { approved: false, reason: 'no_face' }, removed: 0 })
+    expect(await pausedAt(u.id)).toBeNull()
+    expect(notifyPaused).not.toHaveBeenCalled()
+    expect(await positions(u.id)).toEqual([[main.id, 0], [landscape.id, 1], [own.id, 2]])
+
+    // The one photo of them goes: the cached verdicts now pause, with no new call.
+    await sql`delete from user_photos where id = ${own.id}`
     fetchMock.mockClear()
     expect(await checkMainPhoto(u.id)).toEqual({ approved: false, reason: 'no_face' })
     expect(fetchMock).not.toHaveBeenCalled()
+    expect(await pausedAt(u.id)).not.toBeNull()
+  })
+
+  it('pauses for a harmful main photo even when another photo shows the member', async () => {
+    const { u, main } = await setup()
+    await createPhoto(u.id, 1)
+    replyBy({ [main.url]: '{"approved":false,"reason":"nudity"}' })
+
+    expect(await checkAllPhotos(u.id)).toEqual({ main: { approved: false, reason: 'nudity' }, removed: 0 })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(await pausedAt(u.id)).not.toBeNull()
   })
 
@@ -399,13 +429,16 @@ describe('checkExtraPhotos / checkAllPhotos', () => {
     expect(notifyPhotoRemoved).toHaveBeenCalledTimes(1)
   })
 
-  it('skips the extras when the main photo is rejected (the pause deletes everything)', async () => {
+  it('pauses when neither the main photo nor any extra shows the member', async () => {
     const { u, main } = await setup()
-    await createPhoto(u.id, 1)
-    replyBy({ [main.url]: '{"approved":false,"reason":"celebrity_or_stock"}' })
+    const extra = await createPhoto(u.id, 1)
+    replyBy({
+      [main.url]: '{"approved":false,"reason":"celebrity_or_stock"}',
+      [extra.url]: '{"approved":false,"reason":"no_face"}',
+    })
 
     expect(await checkAllPhotos(u.id)).toEqual({ main: { approved: false, reason: 'celebrity_or_stock' }, removed: 0 })
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(notifyPaused).toHaveBeenCalled()
     expect(notifyPhotoRemoved).not.toHaveBeenCalled()
   })
@@ -422,7 +455,7 @@ describe('checkExtraPhotos / checkAllPhotos', () => {
     const bad = await createPhoto(u.id, 1)
     await createPhoto(u.id, 2)
     fetchMock
-      .mockResolvedValueOnce(deepSeekReply('{"approved":false,"reason":"not_real_person"}'))
+      .mockResolvedValueOnce(deepSeekReply('{"approved":false,"reason":"nudity"}'))
       .mockRejectedValueOnce(new Error('network down'))
 
     await expect(checkExtraPhotos(u.id)).rejects.toThrow('network down')

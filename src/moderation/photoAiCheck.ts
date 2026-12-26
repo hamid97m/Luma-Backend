@@ -30,10 +30,11 @@ export const REJECT_REASONS = [
   'no_face', 'not_real_person', 'multiple_people', 'celebrity_or_stock', 'nudity', 'contact_or_ad',
 ] as const
 
-// Extra (non-main) photos may be side/back/far shots, so "no_face" alone does
-// not remove them. The rejection stays cached, so if such a photo is later
-// made the main photo the main-photo rules still apply to it.
-const EXTRA_PHOTO_REMOVE_REASONS: readonly string[] = REJECT_REASONS.filter((r) => r !== 'no_face')
+// Only one photo has to show the member: the other photos just must not be
+// harmful. These reasons remove an extra photo, and pause the account when the
+// main photo breaks them. The remaining reasons ("not the member") matter only
+// while no photo on the profile shows the member. Every rejection stays cached.
+const HARMFUL_REASONS: readonly string[] = ['nudity', 'contact_or_ad']
 
 // Per user per UTC day, so one account churning its photos can't spend
 // everyone's daily budget. A full profile is 6 photos.
@@ -159,6 +160,8 @@ async function saveEvidence(userId: string, photoId: string): Promise<string | n
   return path
 }
 
+type CheckablePhoto = { id: string; url: string }
+
 async function mainPhoto(userId: string): Promise<{ id: string; url: string } | null> {
   // A failed read counts as "no main photo", as before.
   const [data] = await sql<{ id: string; url: string }[]>`
@@ -213,10 +216,38 @@ function reviewOnce(userId: string, photo: { id: string; url: string }): Promise
 }
 
 /**
- * AI-reviews a user's main (position 0) photo once per photo, and pauses them
- * for photo review when it is rejected. Seed, paused, banned, deleted and
- * unfinished accounts, and approved photos, are skipped. Returns the verdict,
- * or null when nothing was checked.
+ * True when one of the user's non-main photos passes the review, so the profile
+ * still shows the member. Reviews extras not reviewed yet, in order, and stops
+ * at the first approved one. Throws when a lookup or a review fails.
+ */
+async function hasApprovedExtra(userId: string): Promise<boolean> {
+  let photos: CheckablePhoto[]
+  let cached: Map<string, boolean>
+  try {
+    photos = await sql<CheckablePhoto[]>`
+      select id, url from user_photos where user_id = ${userId} and position > 0 order by position asc`
+    const rows = photos.length
+      ? await sql<{ photo_id: string; approved: boolean }[]>`
+          select photo_id, approved from photo_ai_checks where photo_id in ${sql(photos.map((p) => p.id))}`
+      : []
+    cached = new Map(rows.map((r) => [r.photo_id, r.approved]))
+  } catch (error) {
+    throw new Error(`photo_check_lookup_failed: ${(error as Error).message}`)
+  }
+  if (photos.some((p) => cached.get(p.id) === true)) return true
+  for (const photo of photos) {
+    if (cached.has(photo.id)) continue
+    if ((await reviewOnce(userId, photo)).approved) return true
+  }
+  return false
+}
+
+/**
+ * AI-reviews a user's main (position 0) photo once per photo. A harmful main
+ * photo (nudity, contact or ad) pauses them for photo review; one that only
+ * fails to show the member pauses them when no other photo shows the member
+ * either. Seed, paused, banned, deleted and unfinished accounts, and approved
+ * photos, are skipped. Returns the verdict, or null when nothing was checked.
  */
 export async function checkMainPhoto(userId: string): Promise<PhotoVerdict | null> {
   if (!(await isCheckableUser(userId))) return null
@@ -239,18 +270,19 @@ export async function checkMainPhoto(userId: string): Promise<PhotoVerdict | nul
 
   // The call takes seconds; if they swapped their main photo or the account
   // changed state meanwhile, this verdict must not pause them.
-  if (!verdict.approved && (await mainPhoto(userId))?.id === photo.id && (await isCheckableUser(userId))) {
+  if (verdict.approved) return verdict
+  const harmful = HARMFUL_REASONS.includes(verdict.reason ?? '')
+  if (!harmful && (await hasApprovedExtra(userId))) return verdict
+  if ((await mainPhoto(userId))?.id === photo.id && (await isCheckableUser(userId))) {
     await pauseForPhotoReview(userId)
   }
   return verdict
 }
 
-type CheckablePhoto = { id: string; url: string }
-
 /**
  * AI-reviews every non-main photo not reviewed yet (cached per photo) and
- * removes the ones that clearly break a rule other than "no_face", then tells
- * the user once. Returns how many photos were removed. A failed review stops
+ * removes the harmful ones (nudity, contact or ad), then tells the user once.
+ * Extra photos need not show the member. Returns how many photos were removed. A failed review stops
  * the pass (photos removed so far still count and are notified) and rethrows.
  */
 export async function checkExtraPhotos(userId: string): Promise<number> {
@@ -282,7 +314,7 @@ export async function checkExtraPhotos(userId: string): Promise<number> {
         break
       }
     }
-    if (verdict.approved || !verdict.reason || !EXTRA_PHOTO_REMOVE_REASONS.includes(verdict.reason)) continue
+    if (verdict.approved || !verdict.reason || !HARMFUL_REASONS.includes(verdict.reason)) continue
     // The review takes seconds: the account may have been paused/deleted meanwhile.
     if (!(await isCheckableUser(userId))) break
     if (await removeExtraPhoto(userId, photo.id)) removed++
@@ -304,12 +336,11 @@ async function notifyPhotoRemoved(userId: string): Promise<void> {
 }
 
 /**
- * Checks the main photo first (a rejection pauses the account and deletes every
- * photo, so the extras are then skipped), then every other photo.
+ * Checks the main photo first, then every other photo. When the main photo
+ * paused the account every photo is already deleted, so the extras are skipped.
  */
 export async function checkAllPhotos(userId: string): Promise<{ main: PhotoVerdict | null; removed: number }> {
   const main = await checkMainPhoto(userId)
-  if (main && !main.approved) return { main, removed: 0 }
   return { main, removed: await checkExtraPhotos(userId) }
 }
 

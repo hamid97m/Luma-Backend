@@ -119,7 +119,8 @@ export async function photosRoutes(app: FastifyInstance) {
 
     await compactPhotoPositions(req.userId, photo.position)
 
-    if (photo.position === 0) schedulePhotoCheck(req.userId, req.log)
+    // Any delete can remove the one photo that shows the member, so re-check.
+    schedulePhotoCheck(req.userId, req.log)
 
     return { ok: true }
   })

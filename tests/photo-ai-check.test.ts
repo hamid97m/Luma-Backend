@@ -26,19 +26,20 @@ describe('parsePhotoVerdict', () => {
   })
 
   it('keeps a known rejection code', () => {
-    expect(parsePhotoVerdict('{"approved":false,"reason":"no_face"}')).toEqual({ approved: false, reason: 'no_face' })
+    expect(parsePhotoVerdict('{"approved":false,"reason":"not_real_person"}')).toEqual({ approved: false, reason: 'not_real_person' })
     expect(parsePhotoVerdict('{"approved":false,"reason":"multiple_people"}'))
       .toEqual({ approved: false, reason: 'multiple_people' })
   })
 
   it('approves a rejection that names none of our rules', () => {
+    expect(parsePhotoVerdict('{"approved":false,"reason":"no_face"}')).toEqual({ approved: true, reason: null })
     expect(parsePhotoVerdict('{"approved":false,"reason":"low_quality"}')).toEqual({ approved: true, reason: null })
     expect(parsePhotoVerdict('{"approved":false,"reason":null}')).toEqual({ approved: true, reason: null })
   })
 
   it('throws on non-JSON or a missing verdict so nobody is paused on a bad reply', () => {
     expect(() => parsePhotoVerdict('rejected')).toThrow()
-    expect(() => parsePhotoVerdict('{"reason":"no_face"}')).toThrow('photo_check_bad_reply')
+    expect(() => parsePhotoVerdict('{"reason":"not_real_person"}')).toThrow('photo_check_bad_reply')
     expect(() => parsePhotoVerdict('{"approved":"false"}')).toThrow('photo_check_bad_reply')
   })
 })
@@ -224,7 +225,7 @@ describe('checkMainPhoto', () => {
   it('still pauses when the evidence copy fails (source file missing)', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { u } = await setup({}, false)
-    fetchMock.mockResolvedValueOnce(deepSeekReply('{"approved":false,"reason":"no_face"}'))
+    fetchMock.mockResolvedValueOnce(deepSeekReply('{"approved":false,"reason":"not_real_person"}'))
 
     await checkMainPhoto(u.id)
     expect(await checks()).toEqual([expect.objectContaining({ evidence_path: null })])
@@ -237,7 +238,7 @@ describe('checkMainPhoto', () => {
   it('still pauses when the evidence copy cannot be written', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { u, main } = await setup()
-    fetchMock.mockResolvedValueOnce(deepSeekReply('{"approved":false,"reason":"no_face"}'))
+    fetchMock.mockResolvedValueOnce(deepSeekReply('{"approved":false,"reason":"not_real_person"}'))
     const bucketDir = join(process.env.MEDIA_DIR!, 'private', 'photo-ai-evidence')
     await mkdir(bucketDir, { recursive: true })
     await chmod(bucketDir, 0o500) // read-only: creating <userId>/ fails with EACCES
@@ -259,10 +260,10 @@ describe('checkMainPhoto', () => {
       // They swap their main photo mid-review.
       await sql`update user_photos set position = 1 where id = ${main.id}`
       await createPhoto(u.id, 0)
-      return deepSeekReply('{"approved":false,"reason":"no_face"}')
+      return deepSeekReply('{"approved":false,"reason":"not_real_person"}')
     })
 
-    expect(await checkMainPhoto(u.id)).toEqual({ approved: false, reason: 'no_face' })
+    expect(await checkMainPhoto(u.id)).toEqual({ approved: false, reason: 'not_real_person' })
     expect(notifyPaused).not.toHaveBeenCalled()
     expect(await pausedAt(u.id)).toBeNull()
   })
@@ -271,7 +272,7 @@ describe('checkMainPhoto', () => {
     const { u } = await setup()
     fetchMock.mockImplementationOnce(async () => {
       await sql`update users set deleted_at = now() where id = ${u.id}`
-      return deepSeekReply('{"approved":false,"reason":"no_face"}')
+      return deepSeekReply('{"approved":false,"reason":"not_real_person"}')
     })
 
     await checkMainPhoto(u.id)
@@ -368,7 +369,7 @@ describe('checkExtraPhotos / checkAllPhotos', () => {
     const { u, main } = await setup()
     const extras = [await createPhoto(u.id, 1), await createPhoto(u.id, 2), await createPhoto(u.id, 3), await createPhoto(u.id, 4)]
     replyBy({
-      [extras[0].url]: '{"approved":false,"reason":"no_face"}',
+      [extras[0].url]: '{"approved":false,"reason":"not_real_person"}',
       [extras[1].url]: '{"approved":false,"reason":"not_real_person"}',
       [extras[2].url]: '{"approved":false,"reason":"multiple_people"}',
       [extras[3].url]: '{"approved":false,"reason":"celebrity_or_stock"}',
@@ -385,11 +386,11 @@ describe('checkExtraPhotos / checkAllPhotos', () => {
     const landscape = await createPhoto(u.id, 1)
     const own = await createPhoto(u.id, 2)
     replyBy({
-      [main.url]: '{"approved":false,"reason":"no_face"}',
+      [main.url]: '{"approved":false,"reason":"not_real_person"}',
       [landscape.url]: '{"approved":false,"reason":"not_real_person"}',
     })
 
-    expect(await checkAllPhotos(u.id)).toEqual({ main: { approved: false, reason: 'no_face' }, removed: 0 })
+    expect(await checkAllPhotos(u.id)).toEqual({ main: { approved: false, reason: 'not_real_person' }, removed: 0 })
     expect(await pausedAt(u.id)).toBeNull()
     expect(notifyPaused).not.toHaveBeenCalled()
     expect(await positions(u.id)).toEqual([[main.id, 0], [landscape.id, 1], [own.id, 2]])
@@ -397,7 +398,7 @@ describe('checkExtraPhotos / checkAllPhotos', () => {
     // The one photo of them goes: the cached verdicts now pause, with no new call.
     await sql`delete from user_photos where id = ${own.id}`
     fetchMock.mockClear()
-    expect(await checkMainPhoto(u.id)).toEqual({ approved: false, reason: 'no_face' })
+    expect(await checkMainPhoto(u.id)).toEqual({ approved: false, reason: 'not_real_person' })
     expect(fetchMock).not.toHaveBeenCalled()
     expect(await pausedAt(u.id)).not.toBeNull()
   })
@@ -434,7 +435,7 @@ describe('checkExtraPhotos / checkAllPhotos', () => {
     const extra = await createPhoto(u.id, 1)
     replyBy({
       [main.url]: '{"approved":false,"reason":"celebrity_or_stock"}',
-      [extra.url]: '{"approved":false,"reason":"no_face"}',
+      [extra.url]: '{"approved":false,"reason":"not_real_person"}',
     })
 
     expect(await checkAllPhotos(u.id)).toEqual({ main: { approved: false, reason: 'celebrity_or_stock' }, removed: 0 })
